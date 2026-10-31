@@ -57,7 +57,19 @@ impl<S> BezierSpline<S> {
     }
 
     /// Make the spline C1, without locking points
-    pub fn make_it_c1(&mut self) {}
+    pub fn make_it_c1(&mut self) -> Result<(), String> {
+        if self.bezier_curves.len() <= 1 {
+            return Err("A spline with only one segment is already C1!".to_string());
+        }
+
+        let spline_clone = self.bezier_curves.clone();
+        for (i, curve) in self.bezier_curves.iter_mut().enumerate().skip(1) {
+            let prev_curve = spline_clone.get(i - 1).ok_or("impossible error")?;
+            curve.control_points[0] = 2.0 * curve.startpoint - prev_curve.control_points[1]; // P4=2*P3-P2
+        }
+
+        Ok(())
+    }
 
     pub fn to_closed_spline(&self) -> Result<BezierSpline<ClosedSpline>, String> {
         let (startpoint, endpoint) = {
