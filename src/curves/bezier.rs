@@ -1,4 +1,7 @@
+use egui::Pos2;
 use nalgebra::{Matrix1x4, Matrix2x4, Vector2, matrix};
+
+use crate::to_vector2;
 
 const CHARACTERISTIC_MATRIX: nalgebra::Matrix4<f64> = matrix![
     1.0, 0.0, 0.0, 0.0;
@@ -19,6 +22,15 @@ pub struct CubicBezier {
 }
 
 impl CubicBezier {
+    pub fn new(points: [Pos2; 4]) -> Self {
+        let [s, c1, c2, e] = points.map(to_vector2);
+        Self {
+            startpoint: s,
+            control_points: [c1, c2],
+            endpoint: e,
+        }
+    }
+
     /// compute the point of the bezier curve at 0<=t<=1
     pub fn curve_at(&self, t: f64) -> Vector2<f64> {
         let t = t.clamp(0.0, 1.0);

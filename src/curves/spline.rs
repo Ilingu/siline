@@ -1,3 +1,7 @@
+use egui::{
+    Color32,
+    epaint::{PathShape, PathStroke},
+};
 use nalgebra::Vector2;
 use rustfft::{
     FftPlanner,
@@ -5,22 +9,17 @@ use rustfft::{
 };
 use std::marker::PhantomData;
 
-use crate::curves::{N_SAMPLE, bezier::CubicBezier};
+use crate::{
+    compute_km,
+    curves::{N_SAMPLE, bezier::CubicBezier},
+    reconstruction_points, to_pos2,
+};
 
 #[derive(Clone, Debug)]
 /// A Rust implementation of Bézier Spline
 pub struct BezierSpline<S> {
     bezier_curves: Vec<CubicBezier>,
     _state: PhantomData<S>,
-}
-
-impl<S> Default for BezierSpline<S> {
-    fn default() -> Self {
-        Self {
-            bezier_curves: Default::default(),
-            _state: PhantomData,
-        }
-    }
 }
 
 impl<S> BezierSpline<S> {
@@ -91,7 +90,9 @@ impl<S> BezierSpline<S> {
 }
 
 // Spline state
+#[derive(Clone, Copy)]
 pub struct OpenSpline;
+#[derive(Clone, Copy)]
 pub struct ClosedSpline;
 
 impl BezierSpline<ClosedSpline> {
@@ -108,7 +109,7 @@ impl BezierSpline<ClosedSpline> {
     }
 
     /// takes the fourier transform of a **closed** spline
-    pub fn fft(&self) -> Result<Vec<Complex<f64>>, String> {
+    pub fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
         let samples = self.sample(N_SAMPLE)?;
 
         let mut planner = FftPlanner::<f64>::new();
@@ -117,6 +118,31 @@ impl BezierSpline<ClosedSpline> {
         let mut buffer = samples;
         fft.process(&mut buffer);
 
-        Ok(buffer)
+        let n = buffer.len();
+        let result = buffer
+            .into_iter()
+            .enumerate()
+            .map(|(m, xm)| {
+                let k_m = compute_km(m as isize, n as isize);
+                (k_m, xm)
+            })
+            .collect::<Vec<_>>();
+
+        Ok(result)
+    }
+}
+
+const NUM_POINTS: usize = 2000;
+impl<S> From<BezierSpline<S>> for egui::epaint::Shape {
+    fn from(bs: BezierSpline<S>) -> Self {
+        let s = bs.bezier_curves.len();
+        let points = (0..NUM_POINTS)
+            .map(|n| {
+                bs.curve_at((n as f64) * (s as f64) / (NUM_POINTS as f64))
+                    .map(to_pos2)
+            })
+            .collect::<Option<Vec<_>>>()
+            .expect("Malformed spline");
+        Self::Path(PathShape::line(points, PathStroke::new(2.0, Color32::RED)))
     }
 }
