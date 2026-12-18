@@ -4,8 +4,11 @@ use std::f64::consts::PI;
 
 pub use app::SilineApp;
 use egui::{Pos2, pos2};
-use nalgebra::Vector2;
 use rustfft::num_complex::{Complex, c64};
+
+use vector2d::Vector2D;
+
+pub type Point = Vector2D<f64>;
 
 fn compute_km(m: isize, n: isize) -> isize {
     if m <= n / 2 { m } else { m - n }
@@ -61,13 +64,4 @@ pub fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, m: usize, k: usize) {
         return;
     }
     *x = x[0..m].to_vec(); // keep the M largest
-}
-
-/* HELPERS */
-
-pub fn to_vector2(p: Pos2) -> Vector2<f64> {
-    Vector2::new(p.x as f64, p.y as f64)
-}
-pub fn to_pos2(p: Vector2<f64>) -> Pos2 {
-    pos2(p.x as f32, p.y as f32)
 }
