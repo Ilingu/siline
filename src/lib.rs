@@ -65,3 +65,7 @@ pub fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, m: usize, k: usize) {
     }
     *x = x[0..m].to_vec(); // keep the M largest
 }
+
+pub fn to_pos2(p: Point) -> Pos2 {
+    pos2(p.x as f32, p.y as f32)
+}

@@ -1,4 +1,4 @@
-use crate::Point;
+use crate::{Point, curves::FormEntity};
 
 #[derive(Clone, Debug)]
 /// A Rust implementation of Bézier Spline
@@ -6,9 +6,54 @@ pub struct Spline {
     pub points: Vec<Point>,
 }
 
+impl FormEntity for Spline {
+    fn curve_at(&self, u: f64) -> Option<Point> {
+        let n = self.points.len();
+        if n <= 1 {
+            return None;
+        }
+
+        let u = u.max(0.0);
+        let i = u.floor() as usize;
+        if i >= n {
+            return None;
+        }
+
+        let t = u - i as f64;
+
+        let coeff = Self::evaluated_polynoms(t);
+
+        let pi = self.points.get(i).cloned();
+        let mi = self.get_mean_point(i);
+        let pip1 = self.points.get(i + 1).cloned();
+        let mip1 = self.get_mean_point(i + 1);
+
+        pi.zip(mi)
+            .zip(pip1)
+            .zip(mip1)
+            .map(|(((pi, mi), pip1), mip1)| {
+                pi * coeff[0] + mi * coeff[1] + pip1 * coeff[2] + mip1 * coeff[3]
+            })
+    }
+
+    fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    fn get_points(&self) -> Vec<&Point> {
+        self.points.iter().collect()
+    }
+
+    fn get_mut_points(&mut self) -> Vec<&mut Point> {
+        self.points.iter_mut().collect()
+    }
+}
+
 impl Spline {
-    pub fn new(ctrl: Vec<Point>) -> Self {
-        Self { points: ctrl }
+    pub fn new(ctrl: &[Point]) -> Self {
+        Self {
+            points: ctrl.to_vec(),
+        }
     }
 
     pub fn add_ctrl_point(&mut self, i: usize, p: Point) -> Result<(), String> {
@@ -49,34 +94,5 @@ impl Spline {
         } else {
             sub(i + 1, i - 1).map(|p| p / 2.0)
         }
-    }
-
-    pub fn curve_at(&self, u: f64) -> Option<Point> {
-        let n = self.points.len();
-        if n <= 1 {
-            return None;
-        }
-
-        let u = u.max(0.0);
-        let i = u.floor() as usize;
-        if i >= n {
-            return None;
-        }
-
-        let t = u - i as f64;
-
-        let coeff = Self::evaluated_polynoms(t);
-
-        let pi = self.points.get(i).cloned();
-        let mi = self.get_mean_point(i);
-        let pip1 = self.points.get(i + 1).cloned();
-        let mip1 = self.get_mean_point(i + 1);
-
-        pi.zip(mi)
-            .zip(pip1)
-            .zip(mip1)
-            .map(|(((pi, mi), pip1), mip1)| {
-                pi * coeff[0] + mi * coeff[1] + pip1 * coeff[2] + mip1 * coeff[3]
-            })
     }
 }

@@ -1,32 +1,33 @@
+use dyn_clone::DynClone;
 use egui::{
-    Color32, Pos2,
+    Color32,
     epaint::{PathShape, PathStroke},
-    pos2,
 };
 
-use crate::Point;
+use crate::{Point, to_pos2};
 
 pub mod spline;
 
 const N_SAMPLE: usize = 4096;
 const NUM_POINTS: usize = 2000;
 
-#[derive(Debug, Clone, Copy)]
-pub struct Vec2 {
-    pub x: f64,
-    pub y: f64,
-}
+pub trait FormEntity: std::fmt::Debug + DynClone {
+    fn get_mut_points(&mut self) -> Vec<&mut Point>;
+    fn get_points(&self) -> Vec<&Point>;
 
-pub trait FormEntity {
     fn curve_at(&self, u: f64) -> Option<Point>;
     fn len(&self) -> usize;
 }
+dyn_clone::clone_trait_object!(FormEntity);
 
-pub struct Form<T: FormEntity> {
-    forms: Vec<T>,
+pub type Entity = Box<dyn FormEntity>;
+
+#[derive(Debug, Default, Clone)]
+pub struct Form {
+    pub entities: Vec<Entity>,
 }
 
-impl<T: FormEntity> Form<T> {
+impl Form {
     fn is_valid(&self) -> bool {
         todo!()
     }
@@ -35,12 +36,27 @@ impl<T: FormEntity> Form<T> {
         todo!()
     }
 
-    pub fn add_form(&mut self, form: T) {
-        self.forms.push(form);
+    pub fn add_entity(&mut self, entity: Entity) {
+        self.entities.push(entity);
+    }
+
+    // pub fn get_entity_position_from_point(global_index: usize) -> Option<Entity> {}
+
+    pub fn handle_edit(
+        &mut self,
+        mark_for_addition: Option<usize>,
+        mark_for_deletion: Option<usize>,
+    ) {
+        // check if linked point also...
+        match (mark_for_addition, mark_for_deletion) {
+            (Some(i), None) => {}
+            (None, Some(i)) => {}
+            _ => {} // not supported and should have no reason to
+        }
     }
 
     pub fn len(&self) -> usize {
-        self.forms.iter().fold(0, |acc, curr| acc + curr.len())
+        self.entities.iter().fold(0, |acc, curr| acc + curr.len())
     }
 
     //  /// it estimates the right number of sample to stay into the shannon criteria
@@ -79,10 +95,10 @@ impl<T: FormEntity> Form<T> {
     // }
 }
 
-impl<T: FormEntity> From<Form<T>> for egui::epaint::Shape {
-    fn from(form: Form<T>) -> Self {
-        let mut points = Vec::with_capacity(form.forms.len() * NUM_POINTS);
-        for f in form.forms {
+impl From<Form> for egui::epaint::Shape {
+    fn from(form: Form) -> Self {
+        let mut points = Vec::with_capacity(form.entities.len() * NUM_POINTS);
+        for f in form.entities {
             for n in 0..NUM_POINTS {
                 let u = (n as f64) * (f.len() as f64) / (NUM_POINTS as f64);
                 if let Some(y) = f.curve_at(u).map(to_pos2) {
@@ -93,8 +109,4 @@ impl<T: FormEntity> From<Form<T>> for egui::epaint::Shape {
 
         Self::Path(PathShape::line(points, PathStroke::new(2.0, Color32::RED)))
     }
-}
-
-fn to_pos2(p: Point) -> Pos2 {
-    pos2(p.x as f32, p.y as f32)
 }

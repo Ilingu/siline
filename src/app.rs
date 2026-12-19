@@ -1,26 +1,44 @@
-use std::f32::consts::TAU;
+use std::{collections::HashSet, f32::consts::TAU};
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, emath, epaint, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, emath, epaint, pos2, vec2};
+use vector2d::Vector2D;
 
-use crate::curves::{Form, FormEntity, spline::Spline};
+use crate::{
+    Point,
+    curves::{Form, FormEntity, spline::Spline},
+    to_pos2,
+};
 
 /// We derive Deserialize/Serialize so we can persist app state on shutdown.
-pub struct SilineApp<T: FormEntity> {
-    drawing_form: Form<T>,
+pub struct SilineApp {
+    drawing_form: Form,
 }
 
-// impl<T: FormEntity> Default for SilineApp<T> {
-//     fn default() -> Self {
-//         Self {
-//             drawing_form: Spline::new(CubicBezier::new([
-//                 pos2(50.0, 50.0),
-//                 pos2(60.0, 250.0),
-//                 pos2(200.0, 200.0),
-//                 pos2(250.0, 50.0),
-//             ])),
-//         }
-//     }
-// }
+impl Default for SilineApp {
+    fn default() -> Self {
+        let default_form = Form {
+            entities: vec![
+                Box::new(Spline::new(&[
+                    Vector2D::new(50.0, 50.0),
+                    Vector2D::new(60.0, 250.0),
+                    Vector2D::new(200.0, 200.0),
+                    Vector2D::new(225.0, 225.0),
+                    Vector2D::new(250.0, 50.0),
+                ])),
+                Box::new(Spline::new(&[
+                    Vector2D::new(250.0, 50.0),
+                    Vector2D::new(500.0, 250.0),
+                    Vector2D::new(350.0, 350.0),
+                    Vector2D::new(50.0, 25.0),
+                ])),
+            ],
+        };
+
+        Self {
+            drawing_form: default_form,
+        }
+    }
+}
 
 impl SilineApp {
     /// Called once before the first frame.
@@ -37,50 +55,90 @@ impl SilineApp {
         let (response, painter) =
             ui.allocate_painter(Vec2::new(ui.available_width(), 800.0), Sense::hover());
 
+        let control_point_radius = 8.0;
         let to_screen = emath::RectTransform::from_to(
             Rect::from_min_size(Pos2::ZERO, response.rect.size()),
             response.rect,
         );
 
-        let control_point_radius = 8.0;
+        let mut mark_for_addition = None;
+        let mut mark_for_deletion = None;
 
-        let raw_points = self.drawing_spline.get_points();
-        let segments_num = raw_points.len();
+        let mut linked_point: Option<Point> = None;
+        let control_point_shapes: Vec<Shape> = self
+            .drawing_form
+            .entities
+            .iter_mut()
+            .flat_map(|e| {
+                let raw_points = e.get_mut_points();
+                let form_len = raw_points.len();
 
-        /* TODO: rewrite spline into UI spline: just a vec of points  */
-        // let control_point_shapes: Vec<epaint::Shape> = raw_points
-        //     .iter()
-        //     .flatten()
-        //     .enumerate()
-        //     .filter_map(|(i, point)| {
-        //         let (seg_idx, point_idx) = (i.div_euclid(4), i.rem_euclid(4));
-        //         if point_idx == 0 && seg_idx != 0 && seg_idx != segments_num - 1 {
-        //             return None;
-        //         }
+                raw_points
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(i, x)| (x, i == form_len - 1))
+            })
+            .enumerate()
+            .filter_map(|(i, (point, is_last))| {
+                // check if this point is linked to the previous one, if yes don't display it
+                if let Some(lp) = linked_point {
+                    *point = lp;
+                    linked_point = None;
+                    return None;
+                }
 
-        //         let size = Vec2::splat(2.0 * control_point_radius);
+                let size = Vec2::splat(2.0 * control_point_radius);
 
-        //         let point_in_screen = to_screen.transform_pos(*point);
-        //         let point_rect = Rect::from_center_size(point_in_screen, size);
-        //         let point_id = response.id.with(i);
-        //         let point_response = ui.interact(point_rect, point_id, Sense::drag());
+                let point_in_screen = to_screen.transform_pos(to_pos2(*point));
+                let point_rect = Rect::from_center_size(point_in_screen, size);
+                let point_id = response.id.with(i);
 
-        //         self.drawing_spline.modify_point(i%4, , delta)
-        //         *point += point_response.drag_delta();
-        //         // *point = to_screen.from().clamp(*point);
+                let point_interaction = ui.interact(point_rect, point_id, Sense::click_and_drag());
 
-        //         let point_in_screen = to_screen.transform_pos(*point);
-        //         let stroke = ui.style().interact(&point_response).fg_stroke;
+                // if double clicked: add new control point between the clicked one and the next/prev
+                if point_interaction.secondary_clicked() {
+                    mark_for_addition = Some(i);
+                }
+                // if triple clicked: delete point
+                if point_interaction.double_clicked() {
+                    mark_for_deletion = Some(i);
+                }
 
-        //         Some(epaint::Shape::circle_stroke(
-        //             point_in_screen,
-        //             control_point_radius,
-        //             stroke,
-        //         ))
-        //     })
-        //     .collect();
+                *point += {
+                    let Vec2 { x, y } = point_interaction.drag_delta();
+                    Vector2D::new(x as f64, y as f64)
+                };
+                *point = {
+                    let Pos2 { x, y } = to_screen.from().clamp(to_pos2(*point));
+                    Vector2D::new(x as f64, y as f64)
+                };
 
-        painter.add(self.drawing_spline.clone());
+                let point_in_screen = to_screen.transform_pos(to_pos2(*point));
+                let stroke = ui.style().interact(&point_interaction).fg_stroke;
+
+                if is_last {
+                    linked_point = Some(*point)
+                }
+
+                Some(Shape::circle_stroke(
+                    point_in_screen,
+                    control_point_radius,
+                    stroke,
+                ))
+            })
+            .collect();
+
+        let points_in_screen: Vec<Pos2> = self
+            .drawing_form
+            .entities
+            .iter()
+            .flat_map(|e| e.get_points())
+            .map(|p| to_screen * to_pos2(*p))
+            .collect();
+
+        // let points = points_in_screen.clone().try_into().unwrap();
+        painter.add(self.drawing_form.clone());
+        painter.extend(control_point_shapes);
 
         response
     }
