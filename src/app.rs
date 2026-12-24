@@ -5,12 +5,12 @@ use vector2d::Vector2D;
 
 use crate::{
     Point,
-    curves::{Form, FormEntity, spline::Spline},
+    curves::{Form, FormEntity, line::Line, spline::Spline},
     to_pos2,
 };
 
-/// We derive Deserialize/Serialize so we can persist app state on shutdown.
 pub struct SilineApp {
+    open_settings: bool,
     drawing_form: Form,
 }
 
@@ -29,13 +29,18 @@ impl Default for SilineApp {
                     Vector2D::new(250.0, 50.0),
                     Vector2D::new(500.0, 250.0),
                     Vector2D::new(350.0, 350.0),
-                    Vector2D::new(50.0, 25.0),
+                    Vector2D::new(350.0, 400.0),
                 ])),
+                Box::new(Line::new(
+                    Vector2D::new(350.0, 400.0),
+                    Vector2D::new(50.0, 600.0),
+                )),
             ],
         };
 
         Self {
             drawing_form: default_form,
+            open_settings: true,
         }
     }
 }
@@ -52,8 +57,10 @@ impl SilineApp {
     }
 
     pub fn drawing_ui(&mut self, ui: &mut Ui) -> egui::Response {
-        let (response, painter) =
-            ui.allocate_painter(Vec2::new(ui.available_width(), 800.0), Sense::hover());
+        let (response, painter) = ui.allocate_painter(
+            Vec2::new(ui.available_width() / 2.0, ui.available_height()),
+            Sense::hover(),
+        );
 
         let control_point_radius = 8.0;
         let to_screen = emath::RectTransform::from_to(
@@ -128,22 +135,31 @@ impl SilineApp {
             })
             .collect();
 
-        let points_in_screen: Vec<Pos2> = self
-            .drawing_form
-            .entities
-            .iter()
-            .flat_map(|e| e.get_points())
-            .map(|p| to_screen * to_pos2(*p))
-            .collect();
-
-        // let points = points_in_screen.clone().try_into().unwrap();
         painter.add(self.drawing_form.clone());
         painter.extend(control_point_shapes);
+
+        self.drawing_form
+            .handle_edit(mark_for_addition, mark_for_deletion);
 
         response
     }
 
     pub fn draw_plot(&mut self, ui: &mut Ui) {}
+
+    pub fn settings_view(&mut self, ui: &mut Ui) {
+        egui::Window::new("𐆌 Siline 𐆌")
+            .open(&mut self.open_settings)
+            .resizable([true, false]) // resizable so we can shrink if the text edit grows
+            .default_width(280.0)
+            .constrain_to(ui.available_rect_before_wrap())
+            .show(ui, |ui| {
+                ui.label("Welcome to the widget gallery!");
+                ui.end_row();
+
+                // drop down to select the type of entity to add: spline, line, painted shape
+                // then btn to add it on click
+            });
+    }
 }
 
 impl eframe::App for SilineApp {
@@ -152,11 +168,8 @@ impl eframe::App for SilineApp {
         // Put your widgets into a `SidePanel`, `TopBottomPanel`, `CentralPanel`, `Window` or `Area`.
         // For inspiration and more examples, go to https://emilk.github.io/egui
 
-        egui::Panel::top("top_panel").show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.heading("𐆌 Siline 𐆌");
-            });
-        });
+        self.open_settings = true;
+        self.settings_view(ui);
 
         egui::CentralPanel::default().show(ui, |ui| {
             // The central panel the region left after adding TopPanel's and SidePanel's

@@ -6,6 +6,7 @@ use egui::{
 
 use crate::{Point, to_pos2};
 
+pub mod line;
 pub mod spline;
 
 const N_SAMPLE: usize = 4096;
@@ -15,8 +16,13 @@ pub trait FormEntity: std::fmt::Debug + DynClone {
     fn get_mut_points(&mut self) -> Vec<&mut Point>;
     fn get_points(&self) -> Vec<&Point>;
 
+    fn add_ctrl_point(&mut self, idx: usize);
+    fn remove_ctrl_point(&mut self, idx: usize);
+
     fn curve_at(&self, u: f64) -> Option<Point>;
+
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool;
 }
 dyn_clone::clone_trait_object!(FormEntity);
 
@@ -29,18 +35,61 @@ pub struct Form {
 
 impl Form {
     fn is_valid(&self) -> bool {
-        todo!()
-    }
+        if self.entities.is_empty() {
+            return false;
+        }
 
-    pub fn draw(&self) -> Result<Point, String> {
-        todo!()
+        let f = self
+            .entities
+            .first()
+            .and_then(|l| l.get_points().first().cloned());
+        let l = self
+            .entities
+            .last()
+            .and_then(|l| l.get_points().last().cloned());
+
+        match (f, l) {
+            (Some(a), Some(b)) => a.eq(b),
+            _ => false,
+        }
     }
 
     pub fn add_entity(&mut self, entity: Entity) {
         self.entities.push(entity);
     }
 
-    // pub fn get_entity_position_from_point(global_index: usize) -> Option<Entity> {}
+    pub fn get_entity_position_from_ctrl_point(&self, gidx: usize) -> Option<(usize, usize)> {
+        let mut curr_idx = 0;
+
+        for (i, entity) in self.entities.iter().enumerate() {
+            let length = entity.len();
+
+            if curr_idx + (length - 1) >= gidx {
+                return Some((i, gidx - curr_idx));
+            }
+
+            curr_idx += length;
+        }
+
+        None
+    }
+
+    fn add_ctrl_into(&mut self, idx: usize) {
+        if let Some((i, j)) = self.get_entity_position_from_ctrl_point(idx) {
+            self.entities.get_mut(i).unwrap().add_ctrl_point(j);
+        }
+    }
+
+    fn remove_ctrl_from(&mut self, idx: usize) {
+        if let Some((i, j)) = self.get_entity_position_from_ctrl_point(idx) {
+            let entity = self.entities.get_mut(i).unwrap();
+            if entity.len() == 2 {
+                self.entities.remove(i);
+            } else {
+                entity.remove_ctrl_point(j);
+            }
+        }
+    }
 
     pub fn handle_edit(
         &mut self,
@@ -49,14 +98,18 @@ impl Form {
     ) {
         // check if linked point also...
         match (mark_for_addition, mark_for_deletion) {
-            (Some(i), None) => {}
-            (None, Some(i)) => {}
+            (Some(i), None) => self.add_ctrl_into(i),
+            (None, Some(i)) => self.remove_ctrl_from(i),
             _ => {} // not supported and should have no reason to
         }
     }
 
     pub fn len(&self) -> usize {
         self.entities.iter().fold(0, |acc, curr| acc + curr.len())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     //  /// it estimates the right number of sample to stay into the shannon criteria

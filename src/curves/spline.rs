@@ -39,13 +39,34 @@ impl FormEntity for Spline {
     fn len(&self) -> usize {
         self.points.len()
     }
+    fn is_empty(&self) -> bool {
+        self.points.len() <= 1
+    }
 
     fn get_points(&self) -> Vec<&Point> {
         self.points.iter().collect()
     }
-
     fn get_mut_points(&mut self) -> Vec<&mut Point> {
         self.points.iter_mut().collect()
+    }
+
+    fn add_ctrl_point(&mut self, idx: usize) {
+        let pa = self.points.get(idx);
+        let pb = if idx == 0 {
+            self.points.get(idx + 1)
+        } else {
+            self.points.get(idx - 1)
+        };
+
+        if let (Some(pa), Some(pb)) = (pa, pb) {
+            let new_ctrl_point = (pa + pb) / 2.0;
+            self.points.insert(idx, new_ctrl_point);
+        }
+    }
+    fn remove_ctrl_point(&mut self, idx: usize) {
+        if idx < self.points.len() {
+            self.points.remove(idx);
+        }
     }
 }
 
