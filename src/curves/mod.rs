@@ -3,10 +3,16 @@ use egui::{
     Color32,
     epaint::{PathShape, PathStroke},
 };
+use rustfft::{
+    FftPlanner,
+    num_complex::{Complex, c64},
+};
+use vector2d::Vector2D;
 
-use crate::{Point, to_pos2};
+use crate::{Point, compute_km, to_pos2};
 
 pub mod line;
+pub mod painted_curve;
 pub mod spline;
 
 const N_SAMPLE: usize = 4096;
@@ -54,6 +60,31 @@ impl Form {
         }
     }
 
+    pub fn make_c0(&mut self) {
+        let points = self.entities.iter_mut().flat_map(|e| {
+            let raw_points = e.get_mut_points();
+            let form_len = raw_points.len();
+
+            raw_points
+                .into_iter()
+                .enumerate()
+                .map(move |(i, x)| (x, i == form_len - 1))
+        });
+
+        let mut linked_point: Option<Point> = None;
+        for (point, is_last) in points {
+            // check if this point is linked to the previous one, if yes don't display it
+            if let Some(lp) = linked_point.take() {
+                *point = lp;
+                continue;
+            }
+
+            if is_last {
+                linked_point = Some(*point)
+            }
+        }
+    }
+
     pub fn add_entity(&mut self, entity: Entity) {
         self.entities.push(entity);
     }
@@ -73,7 +104,9 @@ impl Form {
 
         None
     }
+}
 
+impl Form {
     fn add_ctrl_into(&mut self, idx: usize) {
         if let Some((i, j)) = self.get_entity_position_from_ctrl_point(idx) {
             self.entities.get_mut(i).unwrap().add_ctrl_point(j);
@@ -81,6 +114,13 @@ impl Form {
     }
 
     fn remove_ctrl_from(&mut self, idx: usize) {
+        self.entities = self
+            .entities
+            .clone()
+            .into_iter()
+            .filter(|e| !e.is_empty())
+            .collect();
+
         if let Some((i, j)) = self.get_entity_position_from_ctrl_point(idx) {
             let entity = self.entities.get_mut(i).unwrap();
             if entity.len() == 2 {
@@ -103,7 +143,55 @@ impl Form {
             _ => {} // not supported and should have no reason to
         }
     }
+}
 
+impl Form {
+    fn sample(&self, n_sample: usize) -> Vec<Complex<f64>> {
+        let num_sample_per_entity = n_sample / self.entities.len();
+
+        let mut samples = Vec::with_capacity(n_sample);
+        for f in &self.entities {
+            for n in 0..num_sample_per_entity {
+                let u = (n as f64) * (f.len() as f64) / (num_sample_per_entity as f64);
+                if let Some(Vector2D { x, y }) = f.curve_at(u) {
+                    samples.push(c64(x, y));
+                }
+            }
+        }
+
+        samples.resize(n_sample, 0.0.into());
+        samples
+    }
+
+    /// takes the fourier transform of the form
+    pub fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
+        if !self.is_valid() {
+            return Err("This form is not closed".to_string());
+        }
+
+        let samples = self.sample(N_SAMPLE);
+
+        let mut planner = FftPlanner::<f64>::new();
+        let fft = planner.plan_fft_forward(samples.len());
+
+        let mut buffer = samples;
+        fft.process(&mut buffer);
+
+        let n = buffer.len();
+        let result = buffer
+            .into_iter()
+            .enumerate()
+            .map(|(m, xm)| {
+                let k_m = compute_km(m as isize, n as isize);
+                (k_m, xm)
+            })
+            .collect::<Vec<_>>();
+
+        Ok(result)
+    }
+}
+
+impl Form {
     pub fn len(&self) -> usize {
         self.entities.iter().fold(0, |acc, curr| acc + curr.len())
     }
@@ -111,41 +199,6 @@ impl Form {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-
-    //  /// it estimates the right number of sample to stay into the shannon criteria
-    // fn sample(&self, n_sample: usize) -> Result<Vec<Complex<f64>>, String> {
-    //     let samples = (0..n_sample)
-    //         .map(|n| {
-    //             let u = (n as f64) * (self.bezier_curves.len() as f64) / (n_sample as f64);
-    //             self.curve_at(u).map(|p| c64(p.x, p.y))
-    //         })
-    //         .collect::<Option<Vec<_>>>()
-    //         .ok_or("Fail to sample this spline".to_string())?;
-    //     Ok(samples)
-    // }
-
-    // /// takes the fourier transform of a **closed** spline
-    // pub fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
-    //     let samples = self.sample(N_SAMPLE)?;
-
-    //     let mut planner = FftPlanner::<f64>::new();
-    //     let fft = planner.plan_fft_forward(samples.len());
-
-    //     let mut buffer = samples;
-    //     fft.process(&mut buffer);
-
-    //     let n = buffer.len();
-    //     let result = buffer
-    //         .into_iter()
-    //         .enumerate()
-    //         .map(|(m, xm)| {
-    //             let k_m = compute_km(m as isize, n as isize);
-    //             (k_m, xm)
-    //         })
-    //         .collect::<Vec<_>>();
-
-    //     Ok(result)
-    // }
 }
 
 impl From<Form> for egui::epaint::Shape {

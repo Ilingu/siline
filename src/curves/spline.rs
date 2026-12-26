@@ -8,8 +8,8 @@ pub struct Spline {
 
 impl FormEntity for Spline {
     fn curve_at(&self, u: f64) -> Option<Point> {
-        let n = self.points.len();
-        if n <= 1 {
+        let n = self.len();
+        if self.is_empty() {
             return None;
         }
 
@@ -40,13 +40,19 @@ impl FormEntity for Spline {
         self.points.len()
     }
     fn is_empty(&self) -> bool {
-        self.points.len() <= 1
+        self.len() <= 1
     }
 
     fn get_points(&self) -> Vec<&Point> {
+        if self.is_empty() {
+            return vec![];
+        }
         self.points.iter().collect()
     }
     fn get_mut_points(&mut self) -> Vec<&mut Point> {
+        if self.is_empty() {
+            return vec![];
+        }
         self.points.iter_mut().collect()
     }
 
@@ -64,7 +70,7 @@ impl FormEntity for Spline {
         }
     }
     fn remove_ctrl_point(&mut self, idx: usize) {
-        if idx < self.points.len() {
+        if idx < self.len() {
             self.points.remove(idx);
         }
     }
@@ -78,7 +84,7 @@ impl Spline {
     }
 
     pub fn add_ctrl_point(&mut self, i: usize, p: Point) -> Result<(), String> {
-        if self.points.len() < i {
+        if self.len() < i {
             return Err("out of bounds".to_string());
         }
 
@@ -96,8 +102,8 @@ impl Spline {
     }
 
     fn get_mean_point(&self, i: usize) -> Option<Point> {
-        let n = self.points.len();
-        if n <= 1 {
+        let n = self.len();
+        if self.is_empty() {
             return None;
         }
 

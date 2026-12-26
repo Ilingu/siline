@@ -1,5 +1,3 @@
-use vector2d::Vector2D;
-
 use crate::{Point, curves::FormEntity};
 
 #[derive(Clone, Debug)]
@@ -10,9 +8,15 @@ pub struct Line {
 
 impl FormEntity for Line {
     fn get_mut_points(&mut self) -> Vec<&mut Point> {
+        if self.is_empty() {
+            return vec![];
+        }
         self.points.iter_mut().collect()
     }
     fn get_points(&self) -> Vec<&Point> {
+        if self.is_empty() {
+            return vec![];
+        }
         self.points.iter().collect()
     }
 

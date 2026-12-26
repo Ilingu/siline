@@ -1,50 +1,78 @@
 use std::{collections::HashSet, f32::consts::TAU};
 
-use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, emath, epaint, pos2, vec2};
+use egui::{
+    Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2,
+    emath::{self},
+    epaint, pos2, vec2,
+};
 use vector2d::Vector2D;
 
 use crate::{
     Point,
-    curves::{Form, FormEntity, line::Line, spline::Spline},
+    curves::{Form, FormEntity, line::Line, painted_curve::PaintedCurve, spline::Spline},
     to_pos2,
 };
 
 pub struct SilineApp {
-    open_settings: bool,
+    // views
+    open_painting_win: bool,
+    open_settings_win: bool,
+
+    // controls
+    has_changed: bool,
+
+    // the form
     drawing_form: Form,
+    form_rect: Option<Rect>,
+
+    // painting
+    /// in 0-1 normalized coordinates
+    painting_lines: Vec<Vec<Pos2>>,
+    painting_stroke: Stroke,
+    painting_rect: Option<Rect>,
 }
 
 impl Default for SilineApp {
     fn default() -> Self {
         let default_form = Form {
             entities: vec![
-                Box::new(Spline::new(&[
-                    Vector2D::new(50.0, 50.0),
-                    Vector2D::new(60.0, 250.0),
-                    Vector2D::new(200.0, 200.0),
-                    Vector2D::new(225.0, 225.0),
-                    Vector2D::new(250.0, 50.0),
-                ])),
-                Box::new(Spline::new(&[
-                    Vector2D::new(250.0, 50.0),
-                    Vector2D::new(500.0, 250.0),
-                    Vector2D::new(350.0, 350.0),
-                    Vector2D::new(350.0, 400.0),
-                ])),
-                Box::new(Line::new(
-                    Vector2D::new(350.0, 400.0),
-                    Vector2D::new(50.0, 600.0),
-                )),
+                // Box::new(Spline::new(&[
+                //     Vector2D::new(50.0, 50.0),
+                //     Vector2D::new(60.0, 250.0),
+                //     Vector2D::new(200.0, 200.0),
+                //     Vector2D::new(225.0, 225.0),
+                //     Vector2D::new(250.0, 50.0),
+                // ])),
+                // Box::new(Spline::new(&[
+                //     Vector2D::new(250.0, 50.0),
+                //     Vector2D::new(500.0, 250.0),
+                //     Vector2D::new(350.0, 350.0),
+                //     Vector2D::new(350.0, 400.0),
+                // ])),
+                // Box::new(Line::new(
+                //     Vector2D::new(350.0, 400.0),
+                //     Vector2D::new(50.0, 600.0),
+                // )),
             ],
         };
 
         Self {
+            open_painting_win: false,
+            open_settings_win: true,
+
+            has_changed: false,
+
             drawing_form: default_form,
-            open_settings: true,
+            form_rect: None,
+
+            painting_lines: vec![],
+            painting_stroke: Stroke::new(1.0, Color32::from_rgb(25, 200, 100)),
+            painting_rect: None,
         }
     }
 }
 
+// Drawing
 impl SilineApp {
     /// Called once before the first frame.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -67,6 +95,7 @@ impl SilineApp {
             Rect::from_min_size(Pos2::ZERO, response.rect.size()),
             response.rect,
         );
+        self.form_rect = Some(response.rect);
 
         let mut mark_for_addition = None;
         let mut mark_for_deletion = None;
@@ -88,9 +117,8 @@ impl SilineApp {
             .enumerate()
             .filter_map(|(i, (point, is_last))| {
                 // check if this point is linked to the previous one, if yes don't display it
-                if let Some(lp) = linked_point {
+                if let Some(lp) = linked_point.take() {
                     *point = lp;
-                    linked_point = None;
                     return None;
                 }
 
@@ -144,11 +172,38 @@ impl SilineApp {
         response
     }
 
-    pub fn draw_plot(&mut self, ui: &mut Ui) {}
+    pub fn draw_plot(&mut self, ui: &mut Ui) -> egui::Response {
+        let (response, painter) = ui.allocate_painter(
+            Vec2::new(ui.available_width() / 2.0, ui.available_height()),
+            Sense::hover(),
+        );
+
+        // painter.add(self.drawing_form.clone());
+
+        response
+    }
+}
+
+// Views
+impl SilineApp {
+    pub fn painting_view(&mut self, ui: &mut Ui) {
+        egui::Window::new("🖊️ Painting")
+            .open(&mut self.open_painting_win.clone())
+            .default_size(vec2(512.0, 512.0))
+            .vscroll(false)
+            .constrain_to(ui.available_rect_before_wrap())
+            .show(ui, |ui| {
+                ui.label("Paint with your mouse/touch!");
+                self.ui_control(ui);
+                egui::Frame::canvas(ui.style()).show(ui, |ui| {
+                    self.ui_content(ui);
+                });
+            });
+    }
 
     pub fn settings_view(&mut self, ui: &mut Ui) {
         egui::Window::new("𐆌 Siline 𐆌")
-            .open(&mut self.open_settings)
+            .open(&mut self.open_settings_win.clone())
             .resizable([true, false]) // resizable so we can shrink if the text edit grows
             .default_width(280.0)
             .constrain_to(ui.available_rect_before_wrap())
@@ -156,25 +211,153 @@ impl SilineApp {
                 ui.label("Welcome to the widget gallery!");
                 ui.end_row();
 
+                if ui.button("🖊️ Painting").clicked() {
+                    self.open_painting_win = !self.open_painting_win;
+                }
+
                 // drop down to select the type of entity to add: spline, line, painted shape
                 // then btn to add it on click
             });
     }
 }
 
-impl eframe::App for SilineApp {
-    /// Called each time the UI needs repainting, which may be many times per second.
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Put your widgets into a `SidePanel`, `TopBottomPanel`, `CentralPanel`, `Window` or `Area`.
-        // For inspiration and more examples, go to https://emilk.github.io/egui
+// Painting
+impl SilineApp {
+    pub fn ui_control(&mut self, ui: &mut egui::Ui) -> egui::Response {
+        ui.horizontal(|ui| {
+            let lines = self.painting_lines.clone();
+            let is_c0 = || -> bool {
+                let mut last_line_last_point: Option<Pos2> = None;
+                for line in &lines {
+                    if let (Some(lllp), Some(f)) = (last_line_last_point, line.first())
+                        && lllp != *f
+                    {
+                        return false;
+                    }
 
-        self.open_settings = true;
+                    last_line_last_point = line.last().cloned();
+                }
+                true
+            };
+
+            let mut make_c0 = || {
+                let mut last_line_last_point: Option<Pos2> = None;
+                for line in self.painting_lines.iter_mut() {
+                    if let (Some(lllp), Some(f)) = (last_line_last_point, line.first_mut()) {
+                        *f = lllp;
+                    }
+
+                    last_line_last_point = line.last().cloned();
+                }
+            };
+
+            ui.label("Stroke:");
+            ui.add(&mut self.painting_stroke);
+            ui.separator();
+
+            let btn_add = ui.button("Add Curve");
+            let btn_c0 = ui.button("Make C0");
+
+            if btn_c0.clicked() {
+                make_c0();
+            }
+            if btn_add.clicked() {
+                let offset = self
+                    .drawing_form
+                    .entities
+                    .last()
+                    .map(|e| e.get_points())
+                    .unwrap_or_default();
+
+                match (is_c0(), self.form_rect, self.painting_rect) {
+                    (true, Some(frect), Some(prect)) => {
+                        let screen_tranform = emath::RectTransform::from_to(
+                            Rect::from_min_size(Pos2::ZERO, prect.square_proportions()),
+                            frect,
+                        );
+
+                        let curve = PaintedCurve::from_app(
+                            lines,
+                            screen_tranform,
+                            **offset.last().unwrap_or(&&Vector2D::default()),
+                        );
+                        self.drawing_form.add_entity(Box::new(curve));
+
+                        self.painting_lines.clear();
+                    }
+                    (false, _, _) => {
+                        ui.label(RichText::new("Curve is not C0!").color(Color32::RED));
+                    }
+                    _ => {
+                        ui.label(RichText::new("Error. Relaunch the app.").color(Color32::RED));
+                    }
+                }
+            }
+
+            if ui.button("Clear Painting").clicked() {
+                self.painting_lines.clear();
+            }
+            if ui.button("Cancel").clicked() {
+                self.painting_lines.clear();
+                self.open_painting_win = false;
+            }
+        })
+        .response
+    }
+
+    pub fn ui_content(&mut self, ui: &mut Ui) -> egui::Response {
+        let (mut response, painter) =
+            ui.allocate_painter(ui.available_size_before_wrap(), Sense::drag());
+
+        let to_screen = emath::RectTransform::from_to(
+            Rect::from_min_size(Pos2::ZERO, response.rect.square_proportions()),
+            response.rect,
+        );
+        let from_screen = to_screen.inverse();
+        self.painting_rect = Some(response.rect);
+
+        if self.painting_lines.is_empty() {
+            self.painting_lines.push(vec![]);
+        }
+
+        let current_line = self.painting_lines.last_mut().unwrap();
+
+        if let Some(pointer_pos) = response.interact_pointer_pos() {
+            let canvas_pos = from_screen * pointer_pos;
+            if current_line.last() != Some(&canvas_pos) {
+                current_line.push(canvas_pos);
+                response.mark_changed();
+            }
+        } else if !current_line.is_empty() {
+            self.painting_lines.push(vec![]);
+            response.mark_changed();
+        }
+
+        let shapes = self
+            .painting_lines
+            .iter()
+            .filter(|line| line.len() >= 2)
+            .map(|line| {
+                let points: Vec<Pos2> = line.iter().map(|p| to_screen * *p).collect();
+                egui::Shape::line(points, self.painting_stroke)
+            });
+
+        painter.extend(shapes);
+
+        response
+    }
+}
+
+impl eframe::App for SilineApp {
+    /// Called each time the UI needs repainting
+    // For inspiration and more examples, go to https://emilk.github.io/egui
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.settings_view(ui);
+        self.painting_view(ui);
 
         egui::CentralPanel::default().show(ui, |ui| {
-            // The central panel the region left after adding TopPanel's and SidePanel's
-
             self.drawing_ui(ui);
+            // self.draw_plot(ui);
         });
     }
 }
