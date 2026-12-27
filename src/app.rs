@@ -1,4 +1,6 @@
-use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, emath, pos2, vec2};
+use egui::{
+    Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, emath, epaint::PathShape, pos2, vec2,
+};
 use vector2d::Vector2D;
 
 use crate::{
@@ -22,7 +24,8 @@ pub struct SilineApp {
 
     // the shape
     drawing_shape: Shape,
-    shape_view_rect: Option<egui::Rect>,
+    drawing_shape_rect: Option<egui::Rect>,
+    reconstructed_shape: egui::Shape,
 
     // painting
     /// in 0-1 normalized coordinates
@@ -60,12 +63,13 @@ impl Default for SilineApp {
             open_painting_win: false,
             open_settings_win: true,
 
-            has_changed: false,
+            has_changed: true,
             selected_curve_kind: CurveKind::default(),
             remove_idx: String::default(),
 
             drawing_shape: default_shape,
-            shape_view_rect: None,
+            reconstructed_shape: egui::Shape::Noop,
+            drawing_shape_rect: None,
 
             painting_lines: vec![],
             painting_stroke: Stroke::new(1.0, Color32::from_rgb(25, 200, 100)),
@@ -87,18 +91,15 @@ impl SilineApp {
         Default::default()
     }
 
-    pub fn drawing_ui(&mut self, ui: &mut Ui) -> egui::Response {
-        let (response, painter) = ui.allocate_painter(
-            Vec2::new(ui.available_width() / 2.0, ui.available_height()),
-            Sense::hover(),
-        );
+    pub fn draw_shape(&mut self, ui: &mut Ui) -> egui::Response {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
 
         let control_point_radius = 8.0;
         let to_screen = emath::RectTransform::from_to(
             Rect::from_min_size(Pos2::ZERO, response.rect.size()),
             response.rect,
         );
-        self.shape_view_rect = Some(response.rect);
+        self.drawing_shape_rect = Some(response.rect);
 
         let mut mark_for_addition = None;
         let mut mark_for_deletion = None;
@@ -144,6 +145,10 @@ impl SilineApp {
 
                 *point += {
                     let Vec2 { x, y } = point_interaction.drag_delta();
+                    if x != 0.0 || y != 0.0 {
+                        self.has_changed = true;
+                    }
+
                     Vector2D::new(x as f64, y as f64)
                 };
                 *point = {
@@ -171,18 +176,36 @@ impl SilineApp {
 
         self.drawing_shape
             .handle_edit(mark_for_addition, mark_for_deletion);
+        if mark_for_addition.is_some() || mark_for_deletion.is_some() {
+            self.has_changed = true;
+        }
 
         response
     }
 
-    pub fn draw_plot(&mut self, ui: &mut Ui) -> egui::Response {
-        let (response, painter) = ui.allocate_painter(
-            Vec2::new(ui.available_width() / 2.0, ui.available_height()),
-            Sense::hover(),
-        );
+    pub fn plot_reconstruction(&mut self, ui: &mut Ui) -> egui::Response {
+        let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
 
-        // painter.add(self.drawing_form.clone());
+        if self.has_changed
+            && let Some(vrect) = self.drawing_shape_rect
+        {
+            let to_screen = emath::RectTransform::from_to(vrect, response.rect);
+            match self.drawing_shape.compute_reconstructed_shape(None) {
+                Ok(rs) => {
+                    let reconstructed_shape: Vec<_> =
+                        rs.iter().map(|p| to_screen.transform_pos(*p)).collect();
+                    self.reconstructed_shape = egui::Shape::Path(PathShape::line(
+                        reconstructed_shape,
+                        Stroke::new(2.0, Color32::LIGHT_BLUE),
+                    ))
+                }
+                Err(_) => todo!(),
+            };
 
+            self.has_changed = false;
+        }
+
+        painter.add(self.reconstructed_shape.clone());
         response
     }
 }
@@ -216,7 +239,16 @@ impl SilineApp {
             .default_pos(pos2(ui.available_width() - 290.0, 10.0))
             .constrain_to(ui.available_rect_before_wrap())
             .show(ui, |ui| {
-                ui.label("Welcome to Siline!");
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Welcome to Siline!")
+                            .font(egui::FontId::proportional(24.0))
+                            .color(Color32::WHITE),
+                    );
+                });
+
+                ui.label("Double click on a control point to delete it.");
+                ui.label("Right click on a spline control point to add a new control point.");
                 ui.separator();
 
                 ui.horizontal(|ui| {
@@ -233,8 +265,14 @@ impl SilineApp {
                         });
 
                     if ui.button("Add").clicked() {
-                        self.drawing_shape
-                            .add_default_curve(self.selected_curve_kind);
+                        match self.selected_curve_kind {
+                            CurveKind::PaintedShape => self.open_painting_win = true,
+                            _ => self
+                                .drawing_shape
+                                .add_default_curve(self.selected_curve_kind),
+                        }
+
+                        self.has_changed = true;
                     }
                     ui.toggle_value(&mut self.open_painting_win, "🖊️ Painting");
                 });
@@ -256,9 +294,20 @@ impl SilineApp {
                                 self.drawing_shape.curves.remove(i);
                             }
                             self.remove_idx = String::default();
+                            self.has_changed = true;
                         }
                     });
                 }
+
+                ui.separator();
+
+                ui.label("FFT Result");
+                // slider for num_sample
+                // slider for K, M (after allwing compression by checking "compression")
+                // live mode
+                // make c0 btn
+                // display kept harmonics
+                // open window to see circles harmonics
 
                 ui.separator();
 
@@ -294,14 +343,14 @@ impl SilineApp {
                 make_c0();
             }
             if btn_add.clicked() {
-                let offset = self
+                let last_shape = self
                     .drawing_shape
                     .curves
                     .last()
                     .map(|e| e.get_points())
                     .unwrap_or_default();
 
-                if let (Some(frect), Some(prect)) = (self.shape_view_rect, self.painting_rect) {
+                if let (Some(frect), Some(prect)) = (self.drawing_shape_rect, self.painting_rect) {
                     let screen_tranform = emath::RectTransform::from_to(
                         Rect::from_min_size(Pos2::ZERO, prect.square_proportions()),
                         frect,
@@ -310,13 +359,14 @@ impl SilineApp {
                     let curve_res = PaintedCurve::from_app(
                         self.painting_lines.clone(),
                         screen_tranform,
-                        **offset.last().unwrap_or(&&Vector2D::default()),
+                        **last_shape.last().unwrap_or(&&Vector2D::default()),
                     );
                     match curve_res {
                         Ok(curve) => {
                             self.drawing_shape.add_curve(Box::new(curve));
                             self.painting_lines.clear();
                             self.painting_error = String::default();
+                            self.has_changed = true;
                         }
                         Err(why) => self.painting_error = why,
                     }
@@ -387,8 +437,18 @@ impl eframe::App for SilineApp {
         self.painting_view(ui);
 
         egui::CentralPanel::default().show(ui, |ui| {
-            self.drawing_ui(ui);
-            // self.draw_plot(ui);
+            let rect = ui.available_rect_before_wrap();
+
+            ui.columns(2, |columns| {
+                self.draw_shape(&mut columns[0]);
+                self.plot_reconstruction(&mut columns[1]);
+            });
+
+            ui.painter().vline(
+                rect.center().x,
+                rect.y_range(),
+                ui.visuals().widgets.noninteractive.bg_stroke,
+            );
         });
     }
 }

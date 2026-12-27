@@ -1,62 +1,49 @@
 use std::f64::consts::PI;
 
+use egui::Pos2;
 use rustfft::{
     FftPlanner,
     num_complex::{Complex, c64},
 };
 use vector2d::Vector2D;
 
-use crate::shape::{N_SAMPLE, Shape};
+use crate::{N_SAMPLE, NUM_POINTS, shape::Shape};
 
 pub fn compute_km(m: isize, n: isize) -> isize {
     if m <= n / 2 { m } else { m - n }
 }
 
 /// x: Vec<(k_m, x_m)>
-pub fn reconstruction_points(
-    x: Vec<(isize, Complex<f64>)>,
-    s: usize,
+fn reconstruction_points(
+    x: &[(isize, Complex<f64>)],
     num_points: usize,
+    closed: bool,
 ) -> Vec<Complex<f64>> {
-    let n = x.len();
+    let span = if closed { 1.0 } else { 0.5 };
 
-    let mut points = Vec::with_capacity(num_points);
-    for p in 0..num_points {
-        let u_p = (p * s) as f64 / (num_points as f64);
-
-        let z = x.iter().fold(c64(0.0, 0.0), |acc, (k_m, x_m)| {
-            let circle = Complex::cis(2.0 * PI * (*k_m as f64) * u_p / (s as f64));
-            acc + x_m.scale(1.0 / (n as f64)) * circle
-        });
-        points.push(z);
-    }
-    points
+    (0..num_points)
+        .map(|p| {
+            let t = span * p as f64 / num_points as f64;
+            x.iter().fold(c64(0.0, 0.0), |acc, (k_m, x_m)| {
+                acc + *x_m * Complex::cis(2.0 * PI * (*k_m as f64) * t)
+            })
+        })
+        .collect()
 }
 
 /*
-Largest |c_k|: sort by modulus and keep the M largest.
+Largest |x_k|: sort by modulus and keep the M largest.
 keep lowest frequencies |k| ≤ K
 delete the very very near-zero residue (1e-10)
 */
-pub fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, m: usize, k: usize) {
-    let n = x.len();
+fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, m: usize, k: usize) {
+    const EPSILON: f64 = 1e-10;
 
-    *x = x
-        .iter()
-        .filter(|(k_m, _)| k_m.unsigned_abs() <= k)
-        .cloned()
-        .collect::<Vec<_>>();
+    let largest = x.iter().map(|(_, c)| c.norm()).fold(0.0, f64::max);
 
-    x.sort_by(|(_, a), (_, b)| {
-        (b.scale(n as f64))
-            .norm()
-            .total_cmp(&(a.scale(n as f64)).norm())
-    });
-
-    if m > x.len() {
-        return;
-    }
-    *x = x[0..m].to_vec(); // keep the M largest
+    x.retain(|(k_m, c)| k_m.unsigned_abs() <= k && c.norm() > largest * EPSILON);
+    x.sort_by(|(_, a), (_, b)| b.norm().total_cmp(&a.norm()));
+    x.truncate(m); // keep the M largest
 }
 
 impl Shape {
@@ -73,17 +60,23 @@ impl Shape {
             }
         }
 
-        samples.resize(n_sample, 0.0.into());
         samples
     }
 
     /// takes the fourier transform of the shape
-    pub fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
-        if !self.is_valid() {
-            return Err("This shape is not closed".to_string());
+    fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
+        if self.curves.is_empty() {
+            return Err("This shape is empty".to_string());
         }
 
-        let samples = self.sample(N_SAMPLE);
+        let samples = if self.is_closed() {
+            self.sample(N_SAMPLE)
+        } else {
+            let mut fwd = self.sample(N_SAMPLE / 2);
+            let bwd: Vec<_> = fwd.iter().rev().copied().collect();
+            fwd.extend(bwd);
+            fwd
+        };
 
         let mut planner = FftPlanner::<f64>::new();
         let fft = planner.plan_fft_forward(samples.len());
@@ -97,10 +90,28 @@ impl Shape {
             .enumerate()
             .map(|(m, xm)| {
                 let k_m = compute_km(m as isize, n as isize);
-                (k_m, xm)
+                (k_m, xm.scale(1.0 / n as f64))
             })
             .collect::<Vec<_>>();
 
         Ok(result)
+    }
+
+    /// compression_params: (m,k)
+    pub fn compute_reconstructed_shape(
+        &self,
+        compression_params: Option<(usize, usize)>,
+    ) -> Result<Vec<Pos2>, String> {
+        let mut frequency_shape = self.fft()?;
+        if let Some((m, k)) = compression_params {
+            compressed_fft(&mut frequency_shape, m, k);
+        }
+
+        let recontructed = reconstruction_points(&frequency_shape, NUM_POINTS, self.is_closed())
+            .iter()
+            .map(|Complex { re, im }| egui::pos2(*re as f32, *im as f32))
+            .collect();
+
+        Ok(recontructed)
     }
 }

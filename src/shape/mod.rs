@@ -3,14 +3,16 @@ use egui::{
     Color32,
     epaint::{PathShape, PathStroke},
 };
+use vector2d::Vector2D;
 
-use crate::{Point, shape::curves::CurveKind, to_pos2};
+use crate::{
+    NUM_POINTS, Point,
+    shape::curves::{CurveKind, line::Line, spline::Spline},
+    to_pos2,
+};
 
 pub mod curves;
 pub mod fft;
-
-const N_SAMPLE: usize = 4096;
-const NUM_POINTS: usize = 2000;
 
 pub trait ShapeEntity: std::fmt::Debug + DynClone {
     fn get_mut_points(&mut self) -> Vec<&mut Point>;
@@ -35,7 +37,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    fn is_valid(&self) -> bool {
+    fn is_closed(&self) -> bool {
         if self.curves.is_empty() {
             return false;
         }
@@ -85,11 +87,26 @@ impl Shape {
     }
 
     pub fn add_default_curve(&mut self, curve_kind: CurveKind) {
-        match curve_kind {
-            CurveKind::Spline => todo!(),
-            CurveKind::Line => todo!(),
-            CurveKind::PaintedShape => todo!(),
+        if self.is_empty() {
+            return;
         }
+
+        // convert to struct
+        let last_shape = self.curves.last().unwrap();
+        let offset = **last_shape.get_points().last().unwrap();
+
+        match curve_kind {
+            CurveKind::Spline => self.add_curve(Box::new(Spline::new(&[
+                Vector2D::new(0.0, 0.0) + offset,
+                Vector2D::new(10.0, 10.0) + offset,
+                Vector2D::new(20.0, 20.0) + offset,
+            ]))),
+            CurveKind::Line => self.add_curve(Box::new(Line::new(
+                Vector2D::new(0.0, 0.0) + offset,
+                Vector2D::new(10.0, 10.0) + offset,
+            ))),
+            _ => {}
+        };
     }
 
     /// gidx is always from the curve "lenght" not "point_len"
@@ -118,12 +135,7 @@ impl Shape {
     }
 
     fn remove_ctrl_from(&mut self, idx: usize) {
-        self.curves = self
-            .curves
-            .clone()
-            .into_iter()
-            .filter(|e| !e.is_empty())
-            .collect();
+        self.curves.retain(|e| !e.is_empty());
 
         if let Some((i, j)) = self.get_entity_position_from_ctrl_point(idx) {
             let entity = self.curves.get_mut(i).unwrap();
@@ -159,7 +171,7 @@ impl Shape {
         self.curves.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.point_len() == 0
+        self.curves_len() == 0 || self.point_len() <= 1
     }
 }
 

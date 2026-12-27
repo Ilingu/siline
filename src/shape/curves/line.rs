@@ -27,7 +27,7 @@ impl ShapeEntity for Line {
         let [p1, p2] = self.points;
 
         let u = u.max(0.0);
-        let t = u / 2.0;
+        let t = 1.0 - (u / 2.0);
 
         Some(p1 * t + p2 * (1.0 - t))
     }
