@@ -11,9 +11,9 @@ pub enum CurveKind {
 }
 
 impl CurveKind {
-    const ALL: [Self; 3] = [Self::Spline, Self::Line, Self::PaintedShape];
+    pub const ALL: [Self; 3] = [Self::Spline, Self::Line, Self::PaintedShape];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Spline => "Spline",
             Self::Line => "Line",

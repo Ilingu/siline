@@ -31,7 +31,7 @@ impl ShapeEntity for PaintedCurve {
     }
 
     fn curve_at(&self, u: f64) -> Option<Point> {
-        let n = self.len();
+        let n = self.point_len();
         if self.is_empty() {
             return None;
         }
@@ -53,11 +53,14 @@ impl ShapeEntity for PaintedCurve {
         }
     }
 
-    fn len(&self) -> usize {
+    fn point_len(&self) -> usize {
         self.points.len()
     }
+    fn lenght(&self) -> usize {
+        2
+    }
     fn is_empty(&self) -> bool {
-        self.len() <= 1
+        self.point_len() <= 1
     }
 }
 
@@ -81,20 +84,23 @@ impl PaintedCurve {
             if let (Some(lllp), Some(f)) = (last_line_last_point, line.first())
                 && lllp != *f
             {
-                return Err("Not continous".to_string());
+                return Err("Not continuous".to_string());
             }
             last_line_last_point = line.last().cloned();
         }
 
         // convert to struct
-        let real_offset = lines
-            .first()
-            .and_then(|l| l.first())
-            .map(|p| {
-                let Pos2 { x, y } = screen_transform.transform_pos(*p);
-                offset - Vector2D::new(x as f64, y as f64)
-            })
-            .ok_or("This curve is empty")?;
+        let real_offset = match offset == Vector2D::new(0.0, 0.0) {
+            true => Vector2D::new(0.0, 0.0),
+            false => lines
+                .first()
+                .and_then(|l| l.first())
+                .map(|p| {
+                    let Pos2 { x, y } = screen_transform.transform_pos(*p);
+                    offset - Vector2D::new(x as f64, y as f64)
+                })
+                .ok_or("This curve is empty")?,
+        };
 
         let points: Vec<Point> = lines
             .into_iter()

@@ -1,10 +1,8 @@
 mod app;
 pub mod shape;
-use std::f64::consts::PI;
 
 pub use app::SilineApp;
 use egui::{Pos2, pos2};
-use rustfft::num_complex::{Complex, c64};
 
 use vector2d::Vector2D;
 

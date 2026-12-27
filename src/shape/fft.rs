@@ -61,12 +61,12 @@ pub fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, m: usize, k: usize) {
 
 impl Shape {
     fn sample(&self, n_sample: usize) -> Vec<Complex<f64>> {
-        let num_sample_per_entity = n_sample / self.entities.len();
+        let num_sample_per_entity = n_sample / self.curves.len();
 
         let mut samples = Vec::with_capacity(n_sample);
-        for f in &self.entities {
+        for f in &self.curves {
             for n in 0..num_sample_per_entity {
-                let u = (n as f64) * (f.len() as f64) / (num_sample_per_entity as f64);
+                let u = (n as f64) * (f.point_len() as f64) / (num_sample_per_entity as f64);
                 if let Some(Vector2D { x, y }) = f.curve_at(u) {
                     samples.push(c64(x, y));
                 }

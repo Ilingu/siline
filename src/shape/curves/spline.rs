@@ -8,7 +8,7 @@ pub struct Spline {
 
 impl ShapeEntity for Spline {
     fn curve_at(&self, u: f64) -> Option<Point> {
-        let n = self.len();
+        let n = self.point_len();
         if self.is_empty() {
             return None;
         }
@@ -34,13 +34,6 @@ impl ShapeEntity for Spline {
             .map(|(((pi, mi), pip1), mip1)| {
                 pi * coeff[0] + mi * coeff[1] + pip1 * coeff[2] + mip1 * coeff[3]
             })
-    }
-
-    fn len(&self) -> usize {
-        self.points.len()
-    }
-    fn is_empty(&self) -> bool {
-        self.len() <= 1
     }
 
     fn get_points(&self) -> Vec<&Point> {
@@ -70,9 +63,19 @@ impl ShapeEntity for Spline {
         }
     }
     fn remove_ctrl_point(&mut self, idx: usize) {
-        if idx < self.len() {
+        if idx < self.point_len() {
             self.points.remove(idx);
         }
+    }
+
+    fn point_len(&self) -> usize {
+        self.points.len()
+    }
+    fn lenght(&self) -> usize {
+        self.point_len()
+    }
+    fn is_empty(&self) -> bool {
+        self.point_len() <= 1
     }
 }
 
@@ -84,7 +87,7 @@ impl Spline {
     }
 
     pub fn add_ctrl_point(&mut self, i: usize, p: Point) -> Result<(), String> {
-        if self.len() < i {
+        if self.point_len() < i {
             return Err("out of bounds".to_string());
         }
 
@@ -102,7 +105,7 @@ impl Spline {
     }
 
     fn get_mean_point(&self, i: usize) -> Option<Point> {
-        let n = self.len();
+        let n = self.point_len();
         if self.is_empty() {
             return None;
         }

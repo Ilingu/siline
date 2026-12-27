@@ -32,11 +32,14 @@ impl ShapeEntity for Line {
         Some(p1 * t + p2 * (1.0 - t))
     }
 
-    fn len(&self) -> usize {
+    fn point_len(&self) -> usize {
         2
     }
+    fn lenght(&self) -> usize {
+        self.point_len()
+    }
     fn is_empty(&self) -> bool {
-        self.points.len() <= 1
+        false
     }
 }
 
