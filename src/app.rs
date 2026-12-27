@@ -1,15 +1,12 @@
-use std::{collections::HashSet, f32::consts::TAU};
-
-use egui::{
-    Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2,
-    emath::{self},
-    epaint, pos2, vec2,
-};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, emath, pos2, vec2};
 use vector2d::Vector2D;
 
 use crate::{
     Point,
-    curves::{Form, FormEntity, line::Line, painted_curve::PaintedCurve, spline::Spline},
+    shape::{
+        Shape,
+        curves::{painted_curve::PaintedCurve, spline::Spline},
+    },
     to_pos2,
 };
 
@@ -21,28 +18,29 @@ pub struct SilineApp {
     // controls
     has_changed: bool,
 
-    // the form
-    drawing_form: Form,
-    form_rect: Option<Rect>,
+    // the shape
+    drawing_shape: Shape,
+    form_rect: Option<egui::Rect>,
 
     // painting
     /// in 0-1 normalized coordinates
     painting_lines: Vec<Vec<Pos2>>,
     painting_stroke: Stroke,
-    painting_rect: Option<Rect>,
+    painting_rect: Option<egui::Rect>,
+    painting_error: String,
 }
 
 impl Default for SilineApp {
     fn default() -> Self {
-        let default_form = Form {
+        let default_form = Shape {
             entities: vec![
-                // Box::new(Spline::new(&[
-                //     Vector2D::new(50.0, 50.0),
-                //     Vector2D::new(60.0, 250.0),
-                //     Vector2D::new(200.0, 200.0),
-                //     Vector2D::new(225.0, 225.0),
-                //     Vector2D::new(250.0, 50.0),
-                // ])),
+                Box::new(Spline::new(&[
+                    Vector2D::new(50.0, 50.0),
+                    Vector2D::new(60.0, 250.0),
+                    Vector2D::new(200.0, 200.0),
+                    Vector2D::new(225.0, 225.0),
+                    Vector2D::new(250.0, 50.0),
+                ])),
                 // Box::new(Spline::new(&[
                 //     Vector2D::new(250.0, 50.0),
                 //     Vector2D::new(500.0, 250.0),
@@ -62,12 +60,13 @@ impl Default for SilineApp {
 
             has_changed: false,
 
-            drawing_form: default_form,
+            drawing_shape: default_form,
             form_rect: None,
 
             painting_lines: vec![],
             painting_stroke: Stroke::new(1.0, Color32::from_rgb(25, 200, 100)),
             painting_rect: None,
+            painting_error: String::default(),
         }
     }
 }
@@ -101,8 +100,8 @@ impl SilineApp {
         let mut mark_for_deletion = None;
 
         let mut linked_point: Option<Point> = None;
-        let control_point_shapes: Vec<Shape> = self
-            .drawing_form
+        let control_point_shapes: Vec<egui::Shape> = self
+            .drawing_shape
             .entities
             .iter_mut()
             .flat_map(|e| {
@@ -155,7 +154,7 @@ impl SilineApp {
                     linked_point = Some(*point)
                 }
 
-                Some(Shape::circle_stroke(
+                Some(egui::Shape::circle_stroke(
                     point_in_screen,
                     control_point_radius,
                     stroke,
@@ -163,10 +162,10 @@ impl SilineApp {
             })
             .collect();
 
-        painter.add(self.drawing_form.clone());
+        painter.add(self.drawing_shape.clone());
         painter.extend(control_point_shapes);
 
-        self.drawing_form
+        self.drawing_shape
             .handle_edit(mark_for_addition, mark_for_deletion);
 
         response
@@ -187,13 +186,18 @@ impl SilineApp {
 // Views
 impl SilineApp {
     pub fn painting_view(&mut self, ui: &mut Ui) {
+        let mut open = self.open_painting_win;
+
         egui::Window::new("🖊️ Painting")
-            .open(&mut self.open_painting_win.clone())
+            .open(&mut open)
             .default_size(vec2(512.0, 512.0))
             .vscroll(false)
             .constrain_to(ui.available_rect_before_wrap())
             .show(ui, |ui| {
                 ui.label("Paint with your mouse/touch!");
+                if !self.painting_error.is_empty() {
+                    ui.label(RichText::new(&self.painting_error).color(Color32::RED));
+                }
                 self.ui_control(ui);
                 egui::Frame::canvas(ui.style()).show(ui, |ui| {
                     self.ui_content(ui);
@@ -208,15 +212,31 @@ impl SilineApp {
             .default_width(280.0)
             .constrain_to(ui.available_rect_before_wrap())
             .show(ui, |ui| {
-                ui.label("Welcome to the widget gallery!");
-                ui.end_row();
+                ui.label("Welcome to Siline!");
 
-                if ui.button("🖊️ Painting").clicked() {
-                    self.open_painting_win = !self.open_painting_win;
-                }
+                ui.toggle_value(&mut self.open_painting_win, "🖊️ Painting");
 
-                // drop down to select the type of entity to add: spline, line, painted shape
-                // then btn to add it on click
+                ui.separator();
+
+                // ui.horizontal(|ui| {
+                //     egui::ComboBox::from_id_salt("entity_kind_combo")
+                //         .selected_text(self.selected_entity_kind.label())
+                //         .show_ui(ui, |ui| {
+                //             for kind in EntityKind::ALL {
+                //                 ui.selectable_value(
+                //                     &mut self.selected_entity_kind,
+                //                     kind,
+                //                     kind.label(),
+                //                 );
+                //             }
+                //         });
+
+                //     if ui.button("➕ Add").clicked() {
+                //         self.entities.push(Entity::new(self.selected_entity_kind));
+                //     }
+                // });
+
+                // ui.label(format!("Entities: {}", self.entities.len()));
             });
     }
 }
@@ -225,21 +245,6 @@ impl SilineApp {
 impl SilineApp {
     pub fn ui_control(&mut self, ui: &mut egui::Ui) -> egui::Response {
         ui.horizontal(|ui| {
-            let lines = self.painting_lines.clone();
-            let is_c0 = || -> bool {
-                let mut last_line_last_point: Option<Pos2> = None;
-                for line in &lines {
-                    if let (Some(lllp), Some(f)) = (last_line_last_point, line.first())
-                        && lllp != *f
-                    {
-                        return false;
-                    }
-
-                    last_line_last_point = line.last().cloned();
-                }
-                true
-            };
-
             let mut make_c0 = || {
                 let mut last_line_last_point: Option<Pos2> = None;
                 for line in self.painting_lines.iter_mut() {
@@ -263,43 +268,42 @@ impl SilineApp {
             }
             if btn_add.clicked() {
                 let offset = self
-                    .drawing_form
+                    .drawing_shape
                     .entities
                     .last()
                     .map(|e| e.get_points())
                     .unwrap_or_default();
 
-                match (is_c0(), self.form_rect, self.painting_rect) {
-                    (true, Some(frect), Some(prect)) => {
-                        let screen_tranform = emath::RectTransform::from_to(
-                            Rect::from_min_size(Pos2::ZERO, prect.square_proportions()),
-                            frect,
-                        );
+                if let (Some(frect), Some(prect)) = (self.form_rect, self.painting_rect) {
+                    let screen_tranform = emath::RectTransform::from_to(
+                        Rect::from_min_size(Pos2::ZERO, prect.square_proportions()),
+                        frect,
+                    );
 
-                        let curve = PaintedCurve::from_app(
-                            lines,
-                            screen_tranform,
-                            **offset.last().unwrap_or(&&Vector2D::default()),
-                        );
-                        self.drawing_form.add_entity(Box::new(curve));
-
-                        self.painting_lines.clear();
-                    }
-                    (false, _, _) => {
-                        ui.label(RichText::new("Curve is not C0!").color(Color32::RED));
-                    }
-                    _ => {
-                        ui.label(RichText::new("Error. Relaunch the app.").color(Color32::RED));
+                    let curve_res = PaintedCurve::from_app(
+                        self.painting_lines.clone(),
+                        screen_tranform,
+                        **offset.last().unwrap_or(&&Vector2D::default()),
+                    );
+                    match curve_res {
+                        Ok(curve) => {
+                            self.drawing_shape.add_entity(Box::new(curve));
+                            self.painting_lines.clear();
+                            self.painting_error = String::default();
+                        }
+                        Err(why) => self.painting_error = why,
                     }
                 }
             }
 
             if ui.button("Clear Painting").clicked() {
                 self.painting_lines.clear();
+                self.painting_error = String::default();
             }
             if ui.button("Cancel").clicked() {
                 self.painting_lines.clear();
                 self.open_painting_win = false;
+                self.painting_error = String::default();
             }
         })
         .response

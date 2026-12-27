@@ -1,7 +1,7 @@
 use egui::{Pos2, emath::RectTransform};
 use vector2d::Vector2D;
 
-use crate::{Point, curves::FormEntity};
+use crate::{Point, shape::ShapeEntity, to_pos2};
 
 #[derive(Clone, Debug)]
 /// A Rust implementation of Bézier Spline
@@ -9,7 +9,7 @@ pub struct PaintedCurve {
     pub points: Vec<Point>,
 }
 
-impl FormEntity for PaintedCurve {
+impl ShapeEntity for PaintedCurve {
     fn get_mut_points(&mut self) -> Vec<&mut Point> {
         if self.is_empty() {
             return vec![];
@@ -69,20 +69,49 @@ impl PaintedCurve {
     }
 
     /// only if C0!
-    pub fn from_app(lines: Vec<Vec<Pos2>>, screen_transform: RectTransform, offset: Point) -> Self {
-        // let Pos2 { x, y } = screen_transform.transform_pos(p);
-        // compute real offset: transform_pos(lines[0][0])-offset
-        // then each point += real offset
+    pub fn from_app(
+        lines: Vec<Vec<Pos2>>,
+        screen_transform: RectTransform,
+        offset: Point,
+    ) -> Result<Self, String> {
+        // is c0
+        let mut last_line_last_point: Option<Pos2> = None;
+        for line in &lines {
+            // check c0
+            if let (Some(lllp), Some(f)) = (last_line_last_point, line.first())
+                && lllp != *f
+            {
+                return Err("Not continous".to_string());
+            }
+            last_line_last_point = line.last().cloned();
+        }
 
-        let points = lines
+        // convert to struct
+        let real_offset = lines
+            .first()
+            .and_then(|l| l.first())
+            .map(|p| {
+                let Pos2 { x, y } = screen_transform.transform_pos(*p);
+                offset - Vector2D::new(x as f64, y as f64)
+            })
+            .ok_or("This curve is empty")?;
+
+        let points: Vec<Point> = lines
             .into_iter()
             .flatten()
             .map(|p| {
                 let Pos2 { x, y } = screen_transform.transform_pos(p);
-                Vector2D::new(x as f64, y as f64) + offset
+                Vector2D::new(x as f64, y as f64) + real_offset
             })
             .collect();
 
-        Self { points }
+        // check out of bound
+        for p in points.iter() {
+            if !screen_transform.to().contains(to_pos2(*p)) {
+                return Err("Out of bound".to_string());
+            }
+        }
+
+        Ok(Self { points })
     }
 }

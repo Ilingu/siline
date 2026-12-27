@@ -3,22 +3,16 @@ use egui::{
     Color32,
     epaint::{PathShape, PathStroke},
 };
-use rustfft::{
-    FftPlanner,
-    num_complex::{Complex, c64},
-};
-use vector2d::Vector2D;
 
-use crate::{Point, compute_km, to_pos2};
+use crate::{Point, to_pos2};
 
-pub mod line;
-pub mod painted_curve;
-pub mod spline;
+pub mod curves;
+pub mod fft;
 
 const N_SAMPLE: usize = 4096;
 const NUM_POINTS: usize = 2000;
 
-pub trait FormEntity: std::fmt::Debug + DynClone {
+pub trait ShapeEntity: std::fmt::Debug + DynClone {
     fn get_mut_points(&mut self) -> Vec<&mut Point>;
     fn get_points(&self) -> Vec<&Point>;
 
@@ -30,16 +24,16 @@ pub trait FormEntity: std::fmt::Debug + DynClone {
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool;
 }
-dyn_clone::clone_trait_object!(FormEntity);
+dyn_clone::clone_trait_object!(ShapeEntity);
 
-pub type Entity = Box<dyn FormEntity>;
+pub type Curve = Box<dyn ShapeEntity>;
 
 #[derive(Debug, Default, Clone)]
-pub struct Form {
-    pub entities: Vec<Entity>,
+pub struct Shape {
+    pub entities: Vec<Curve>,
 }
 
-impl Form {
+impl Shape {
     fn is_valid(&self) -> bool {
         if self.entities.is_empty() {
             return false;
@@ -85,7 +79,7 @@ impl Form {
         }
     }
 
-    pub fn add_entity(&mut self, entity: Entity) {
+    pub fn add_entity(&mut self, entity: Curve) {
         self.entities.push(entity);
     }
 
@@ -106,7 +100,7 @@ impl Form {
     }
 }
 
-impl Form {
+impl Shape {
     fn add_ctrl_into(&mut self, idx: usize) {
         if let Some((i, j)) = self.get_entity_position_from_ctrl_point(idx) {
             self.entities.get_mut(i).unwrap().add_ctrl_point(j);
@@ -145,53 +139,7 @@ impl Form {
     }
 }
 
-impl Form {
-    fn sample(&self, n_sample: usize) -> Vec<Complex<f64>> {
-        let num_sample_per_entity = n_sample / self.entities.len();
-
-        let mut samples = Vec::with_capacity(n_sample);
-        for f in &self.entities {
-            for n in 0..num_sample_per_entity {
-                let u = (n as f64) * (f.len() as f64) / (num_sample_per_entity as f64);
-                if let Some(Vector2D { x, y }) = f.curve_at(u) {
-                    samples.push(c64(x, y));
-                }
-            }
-        }
-
-        samples.resize(n_sample, 0.0.into());
-        samples
-    }
-
-    /// takes the fourier transform of the form
-    pub fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
-        if !self.is_valid() {
-            return Err("This form is not closed".to_string());
-        }
-
-        let samples = self.sample(N_SAMPLE);
-
-        let mut planner = FftPlanner::<f64>::new();
-        let fft = planner.plan_fft_forward(samples.len());
-
-        let mut buffer = samples;
-        fft.process(&mut buffer);
-
-        let n = buffer.len();
-        let result = buffer
-            .into_iter()
-            .enumerate()
-            .map(|(m, xm)| {
-                let k_m = compute_km(m as isize, n as isize);
-                (k_m, xm)
-            })
-            .collect::<Vec<_>>();
-
-        Ok(result)
-    }
-}
-
-impl Form {
+impl Shape {
     pub fn len(&self) -> usize {
         self.entities.iter().fold(0, |acc, curr| acc + curr.len())
     }
@@ -201,10 +149,10 @@ impl Form {
     }
 }
 
-impl From<Form> for egui::epaint::Shape {
-    fn from(form: Form) -> Self {
-        let mut points = Vec::with_capacity(form.entities.len() * NUM_POINTS);
-        for f in form.entities {
+impl From<Shape> for egui::epaint::Shape {
+    fn from(shape: Shape) -> Self {
+        let mut points = Vec::with_capacity(shape.entities.len() * NUM_POINTS);
+        for f in shape.entities {
             for n in 0..NUM_POINTS {
                 let u = (n as f64) * (f.len() as f64) / (NUM_POINTS as f64);
                 if let Some(y) = f.curve_at(u).map(to_pos2) {

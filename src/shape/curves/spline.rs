@@ -1,4 +1,4 @@
-use crate::{Point, curves::FormEntity};
+use crate::{Point, shape::ShapeEntity};
 
 #[derive(Clone, Debug)]
 /// A Rust implementation of Bézier Spline
@@ -6,7 +6,7 @@ pub struct Spline {
     pub points: Vec<Point>,
 }
 
-impl FormEntity for Spline {
+impl ShapeEntity for Spline {
     fn curve_at(&self, u: f64) -> Option<Point> {
         let n = self.len();
         if self.is_empty() {
