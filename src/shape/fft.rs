@@ -7,7 +7,7 @@ use rustfft::{
 };
 use vector2d::Vector2D;
 
-use crate::{N_SAMPLE, NUM_POINTS, shape::Shape};
+use crate::{NUM_POINTS, shape::Shape};
 
 pub fn compute_km(m: isize, n: isize) -> isize {
     if m <= n / 2 { m } else { m - n }
@@ -36,14 +36,22 @@ Largest |x_k|: sort by modulus and keep the M largest.
 keep lowest frequencies |k| ≤ K
 delete the very very near-zero residue (1e-10)
 */
-fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, m: usize, k: usize) {
+/// compress in place and returns (largest_freq, largest_mod)
+#[allow(non_snake_case)]
+fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, M: usize, K: usize) -> (usize, f64) {
     const EPSILON: f64 = 1e-10;
 
-    let largest = x.iter().map(|(_, c)| c.norm()).fold(0.0, f64::max);
+    let largest_freq = x
+        .iter()
+        .map(|(k_m, _)| k_m.unsigned_abs())
+        .fold(0, usize::max);
+    let largest_mod = x.iter().map(|(_, c)| c.norm()).fold(0.0, f64::max);
 
-    x.retain(|(k_m, c)| k_m.unsigned_abs() <= k && c.norm() > largest * EPSILON);
+    x.retain(|(k_m, c)| k_m.unsigned_abs() <= K && c.norm() > largest_mod * EPSILON);
     x.sort_by(|(_, a), (_, b)| b.norm().total_cmp(&a.norm()));
-    x.truncate(m); // keep the M largest
+    x.truncate(M); // keep the M largest
+
+    (largest_freq, largest_mod)
 }
 
 impl Shape {
@@ -64,15 +72,15 @@ impl Shape {
     }
 
     /// takes the fourier transform of the shape
-    fn fft(&self) -> Result<Vec<(isize, Complex<f64>)>, String> {
+    fn fft(&self, n_sample: usize) -> Result<Vec<(isize, Complex<f64>)>, String> {
         if self.curves.is_empty() {
             return Err("This shape is empty".to_string());
         }
 
         let samples = if self.is_closed() {
-            self.sample(N_SAMPLE)
+            self.sample(n_sample)
         } else {
-            let mut fwd = self.sample(N_SAMPLE / 2);
+            let mut fwd = self.sample(n_sample / 2);
             let bwd: Vec<_> = fwd.iter().rev().copied().collect();
             fwd.extend(bwd);
             fwd
@@ -98,20 +106,23 @@ impl Shape {
     }
 
     /// compression_params: (m,k)
+    ///
+    /// returns (Vec<Point of reconstructed shape>, Option<(largest_freq, largest_mod)>), the option is Some when compression
+    /// is enabled
+    #[allow(clippy::type_complexity)]
     pub fn compute_reconstructed_shape(
         &self,
+        n_sample: usize,
         compression_params: Option<(usize, usize)>,
-    ) -> Result<Vec<Pos2>, String> {
-        let mut frequency_shape = self.fft()?;
-        if let Some((m, k)) = compression_params {
-            compressed_fft(&mut frequency_shape, m, k);
-        }
+    ) -> Result<(Vec<Pos2>, Option<(usize, f64)>), String> {
+        let mut frequency_shape = self.fft(n_sample)?;
+        let largest = compression_params.map(|(m, k)| compressed_fft(&mut frequency_shape, m, k));
 
         let recontructed = reconstruction_points(&frequency_shape, NUM_POINTS, self.is_closed())
             .iter()
             .map(|Complex { re, im }| egui::pos2(*re as f32, *im as f32))
             .collect();
 
-        Ok(recontructed)
+        Ok((recontructed, largest))
     }
 }

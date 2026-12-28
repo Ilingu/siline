@@ -4,7 +4,7 @@ use egui::{
 use vector2d::Vector2D;
 
 use crate::{
-    Point,
+    N_SAMPLE, Point,
     shape::{
         Shape,
         curves::{CurveKind, line::Line, painted_curve::PaintedCurve, spline::Spline},
@@ -21,6 +21,14 @@ pub struct SilineApp {
     has_changed: bool,
     selected_curve_kind: CurveKind,
     remove_idx: String,
+    /// (M,K)
+    compression: Option<(usize, usize)>,
+    /// (M,K)
+    compression_bounds: Option<(usize, f64)>,
+    n_sample: usize,
+    live_mode: bool,
+    force_compute_fft: bool,
+    fft_error: String,
 
     // the shape
     drawing_shape: Shape,
@@ -66,6 +74,12 @@ impl Default for SilineApp {
             has_changed: true,
             selected_curve_kind: CurveKind::default(),
             remove_idx: String::default(),
+            compression: None,
+            compression_bounds: None,
+            n_sample: N_SAMPLE,
+            live_mode: false,
+            force_compute_fft: false,
+            fft_error: String::default(),
 
             drawing_shape: default_shape,
             reconstructed_shape: egui::Shape::Noop,
@@ -76,6 +90,33 @@ impl Default for SilineApp {
             painting_rect: None,
             painting_error: String::default(),
         }
+    }
+}
+
+// Helpers
+impl SilineApp {
+    pub fn compute_fft_reconstruction_and_cache(&mut self, to_screen: egui::emath::RectTransform) {
+        self.fft_error = String::default();
+
+        match self
+            .drawing_shape
+            .compute_reconstructed_shape(self.n_sample, self.compression)
+        {
+            Ok((rs, compression_bounds)) => {
+                self.compression_bounds = compression_bounds;
+
+                let reconstructed_shape: Vec<_> =
+                    rs.iter().map(|p| to_screen.transform_pos(*p)).collect();
+                self.reconstructed_shape = egui::Shape::Path(PathShape::line(
+                    reconstructed_shape,
+                    Stroke::new(2.0, Color32::LIGHT_BLUE),
+                ));
+            }
+            Err(why) => self.fft_error = why,
+        };
+
+        self.has_changed = false;
+        self.force_compute_fft = false;
     }
 }
 
@@ -186,23 +227,11 @@ impl SilineApp {
     pub fn plot_reconstruction(&mut self, ui: &mut Ui) -> egui::Response {
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
 
-        if self.has_changed
+        if ((self.live_mode && self.has_changed) || self.force_compute_fft)
             && let Some(vrect) = self.drawing_shape_rect
         {
             let to_screen = emath::RectTransform::from_to(vrect, response.rect);
-            match self.drawing_shape.compute_reconstructed_shape(None) {
-                Ok(rs) => {
-                    let reconstructed_shape: Vec<_> =
-                        rs.iter().map(|p| to_screen.transform_pos(*p)).collect();
-                    self.reconstructed_shape = egui::Shape::Path(PathShape::line(
-                        reconstructed_shape,
-                        Stroke::new(2.0, Color32::LIGHT_BLUE),
-                    ))
-                }
-                Err(_) => todo!(),
-            };
-
-            self.has_changed = false;
+            self.compute_fft_reconstruction_and_cache(to_screen);
         }
 
         painter.add(self.reconstructed_shape.clone());
@@ -276,10 +305,20 @@ impl SilineApp {
                     }
                     ui.toggle_value(&mut self.open_painting_win, "🖊️ Painting");
                 });
+                if ui.button("Close shape").clicked() {
+                    self.drawing_shape.make_closed();
+                    self.has_changed = true;
+                }
 
                 ui.separator();
 
-                ui.label(format!("Curves: {}", self.drawing_shape.curves_len()));
+                ui.horizontal(|ui| {
+                    ui.label(format!("Curves: {}", self.drawing_shape.curves_len()));
+                    if ui.button("Clear shape").clicked() {
+                        self.drawing_shape.curves.clear();
+                        self.has_changed = true;
+                    }
+                });
                 if !self.drawing_shape.curves.is_empty() {
                     ui.horizontal(|ui| {
                         ui.label("Remove ith curve");
@@ -301,18 +340,113 @@ impl SilineApp {
 
                 ui.separator();
 
-                ui.label("FFT Result");
-                // slider for num_sample
-                // slider for K, M (after allwing compression by checking "compression")
-                // live mode
-                // make c0 btn
-                // display kept harmonics
-                // open window to see circles harmonics
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("FFT")
+                            .font(egui::FontId::proportional(16.0))
+                            .color(Color32::WHITE),
+                    );
+                });
+                if !self.fft_error.is_empty() {
+                    ui.label(RichText::new(&self.fft_error).color(Color32::RED));
+                }
+
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.live_mode, "Live Mode");
+                    if !self.live_mode && ui.button("Compute FFT").clicked() {
+                        self.force_compute_fft = true
+                    }
+                });
+
+                ui.horizontal(|ui| {
+                    let label = ui.label("Number of sample:");
+                    let drag = ui
+                        .add(
+                            egui::DragValue::new(&mut self.n_sample)
+                                .speed(1.0)
+                                .range(0..=10_000),
+                        )
+                        .labelled_by(label.id);
+                    if drag.changed() {
+                        self.compression = None;
+                        self.compression_bounds = None;
+                        self.has_changed = true;
+                    }
+                });
+
+                let compression =
+                    ui.checkbox(&mut self.compression.is_some(), "Enable compression");
+                if compression.clicked() {
+                    self.compression = match self.compression {
+                        Some(_) => None,
+                        None => Some((self.n_sample / 2, 1000)),
+                    };
+                    self.has_changed = true;
+                }
+
+                #[allow(non_snake_case)]
+                if let Some((M, K)) = self.compression.as_mut() {
+                    ui.horizontal(|ui| {
+                        let label = ui.label("M:");
+                        let slider = ui
+                            .add(
+                                egui::Slider::new(M, 0..=self.n_sample)
+                                    .prefix("Keeping the ")
+                                    .suffix(" largest amplitude.")
+                                    .step_by(1.0),
+                            )
+                            .labelled_by(label.id);
+                        if slider.changed() {
+                            self.has_changed = true;
+                        }
+                    });
+
+                    let (freq_bound, amp_bound) =
+                        self.compression_bounds.unwrap_or((1_000_000, 1000.0));
+                    ui.horizontal(|ui| {
+                        let label = ui.label("K:");
+                        let slider = ui
+                            .add(
+                                egui::Slider::new(K, 0..=freq_bound)
+                                    .prefix("Keeping frequencies |k| <= ")
+                                    .suffix(" Hz")
+                                    .step_by(1.0),
+                            )
+                            .labelled_by(label.id);
+                        if slider.changed() {
+                            self.has_changed = true;
+                        }
+                    });
+
+                    ui.label(format!("Largest amplitude is {amp_bound:.2}"));
+                    ui.label(format!("Largest frequency is {freq_bound} Hz"));
+                }
+
+                // display main harmonics 5 max: table + dancing strings
+                ui.collapsing("Click to see main harmonics", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label("It's a ");
+                        ui.add_space(4.0);
+                        ui.add(egui::Spinner::new());
+                    });
+                });
+
+                if ui.button("See the epicycles animation").clicked() {
+                    self.drawing_shape.make_closed();
+                    self.has_changed = true;
+                }
 
                 ui.separator();
 
                 // save and export options
-                ui.label("Save and export");
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Save and export")
+                            .font(egui::FontId::proportional(16.0))
+                            .color(Color32::WHITE),
+                    );
+                });
             });
     }
 }

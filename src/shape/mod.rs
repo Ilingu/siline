@@ -58,6 +58,7 @@ impl Shape {
     }
 
     pub fn make_c0(&mut self) {
+        // all intermediate point are c0
         let points = self.curves.iter_mut().flat_map(|e| {
             let raw_points = e.get_mut_points();
             let shape_len = raw_points.len();
@@ -82,18 +83,33 @@ impl Shape {
         }
     }
 
+    pub fn make_closed(&mut self) {
+        if self.is_empty() {
+            return;
+        }
+
+        self.make_c0();
+
+        // last point to the first
+        let first_curve = self.curves.first().unwrap().clone();
+        let last_curve = self.curves.last_mut().unwrap();
+
+        **last_curve.get_mut_points().last_mut().unwrap() =
+            **first_curve.get_points().first().unwrap();
+    }
+
     pub fn add_curve(&mut self, curve: Curve) {
         self.curves.push(curve);
     }
 
     pub fn add_default_curve(&mut self, curve_kind: CurveKind) {
-        if self.is_empty() {
-            return;
-        }
-
         // convert to struct
-        let last_shape = self.curves.last().unwrap();
-        let offset = **last_shape.get_points().last().unwrap();
+        let offset = self
+            .curves
+            .last()
+            .and_then(|e| e.get_points().last().cloned())
+            .cloned()
+            .unwrap_or(Vector2D::new(0.0, 0.0));
 
         match curve_kind {
             CurveKind::Spline => self.add_curve(Box::new(Spline::new(&[
