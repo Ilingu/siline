@@ -8,6 +8,7 @@ use crate::{
     shape::{
         Shape,
         curves::{CurveKind, line::Line, painted_curve::PaintedCurve, spline::Spline},
+        fft::ReconstructedShape,
     },
     to_pos2,
 };
@@ -24,16 +25,16 @@ pub struct SilineApp {
     /// (M,K)
     compression: Option<(usize, usize)>,
     /// (M,K)
-    compression_bounds: Option<(usize, f64)>,
     n_sample: usize,
     live_mode: bool,
     force_compute_fft: bool,
-    fft_error: String,
+    num_harmonics: usize,
 
     // the shape
     drawing_shape: Shape,
     drawing_shape_rect: Option<egui::Rect>,
-    reconstructed_shape: egui::Shape,
+    fft_result: Option<Result<ReconstructedShape, String>>,
+    cached_reconstructed_shape: egui::Shape,
 
     // painting
     /// in 0-1 normalized coordinates
@@ -75,15 +76,15 @@ impl Default for SilineApp {
             selected_curve_kind: CurveKind::default(),
             remove_idx: String::default(),
             compression: None,
-            compression_bounds: None,
             n_sample: N_SAMPLE,
             live_mode: false,
             force_compute_fft: false,
-            fft_error: String::default(),
+            num_harmonics: 5,
 
             drawing_shape: default_shape,
-            reconstructed_shape: egui::Shape::Noop,
+            cached_reconstructed_shape: egui::Shape::Noop,
             drawing_shape_rect: None,
+            fft_result: None,
 
             painting_lines: vec![],
             painting_stroke: Stroke::new(1.0, Color32::from_rgb(25, 200, 100)),
@@ -96,23 +97,26 @@ impl Default for SilineApp {
 // Helpers
 impl SilineApp {
     pub fn compute_fft_reconstruction_and_cache(&mut self, to_screen: egui::emath::RectTransform) {
-        self.fft_error = String::default();
+        self.fft_result = None;
 
         match self
             .drawing_shape
             .compute_reconstructed_shape(self.n_sample, self.compression)
         {
-            Ok((rs, compression_bounds)) => {
-                self.compression_bounds = compression_bounds;
+            Ok(rs) => {
+                let reconstructed_shape: Vec<_> = rs
+                    .reconstructed_points
+                    .iter()
+                    .map(|p| to_screen.transform_pos(*p))
+                    .collect();
 
-                let reconstructed_shape: Vec<_> =
-                    rs.iter().map(|p| to_screen.transform_pos(*p)).collect();
-                self.reconstructed_shape = egui::Shape::Path(PathShape::line(
+                self.fft_result = Some(Ok(rs));
+                self.cached_reconstructed_shape = egui::Shape::Path(PathShape::line(
                     reconstructed_shape,
                     Stroke::new(2.0, Color32::LIGHT_BLUE),
                 ));
             }
-            Err(why) => self.fft_error = why,
+            Err(why) => self.fft_result = Some(Err(why)),
         };
 
         self.has_changed = false;
@@ -234,7 +238,7 @@ impl SilineApp {
             self.compute_fft_reconstruction_and_cache(to_screen);
         }
 
-        painter.add(self.reconstructed_shape.clone());
+        painter.add(self.cached_reconstructed_shape.clone());
         response
     }
 }
@@ -263,7 +267,8 @@ impl SilineApp {
     pub fn settings_view(&mut self, ui: &mut Ui) {
         egui::Window::new("𐆌 Siline 𐆌")
             .open(&mut self.open_settings_win.clone())
-            .resizable([true, false]) // resizable so we can shrink if the text edit grows
+            .resizable([true, true]) // resizable so we can shrink if the text edit grows
+            .vscroll(true)
             .default_width(280.0)
             .default_pos(pos2(ui.available_width() - 290.0, 10.0))
             .constrain_to(ui.available_rect_before_wrap())
@@ -347,8 +352,8 @@ impl SilineApp {
                             .color(Color32::WHITE),
                     );
                 });
-                if !self.fft_error.is_empty() {
-                    ui.label(RichText::new(&self.fft_error).color(Color32::RED));
+                if let Some(Err(why)) = &self.fft_result {
+                    ui.label(RichText::new(why).color(Color32::RED));
                 }
 
                 ui.horizontal(|ui| {
@@ -369,7 +374,6 @@ impl SilineApp {
                         .labelled_by(label.id);
                     if drag.changed() {
                         self.compression = None;
-                        self.compression_bounds = None;
                         self.has_changed = true;
                     }
                 });
@@ -401,8 +405,10 @@ impl SilineApp {
                         }
                     });
 
-                    let (freq_bound, amp_bound) =
-                        self.compression_bounds.unwrap_or((1_000_000, 1000.0));
+                    let (freq_bound, amp_bound) = match &self.fft_result {
+                        Some(Ok(fft_res)) => fft_res.largest,
+                        _ => (1_000_000, 1000.0),
+                    };
                     ui.horizontal(|ui| {
                         let label = ui.label("K:");
                         let slider = ui
@@ -423,12 +429,112 @@ impl SilineApp {
                 }
 
                 // display main harmonics 5 max: table + dancing strings
-                ui.collapsing("Click to see main harmonics", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label("It's a ");
-                        ui.add_space(4.0);
-                        ui.add(egui::Spinner::new());
+                ui.collapsing("Click to see the main harmonics", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.num_harmonics)
+                            .prefix("Displaying ")
+                            .suffix(" harmonics.")
+                            .range(0..=self.n_sample)
+                            .speed(1),
+                    );
+
+                    let main_harmonics = {
+                        let mh = self.fft_result.as_ref().and_then(|res| {
+                            res.as_ref()
+                                .map(|rs| {
+                                    let max_idx = self.num_harmonics.min(rs.harmonics.len());
+                                    rs.harmonics.get(0..max_idx)
+                                })
+                                .ok()
+                        });
+                        match mh {
+                            Some(Some(fft_res)) => fft_res,
+                            Some(None) => {
+                                ui.label("Not enough terms");
+                                return;
+                            }
+                            _ => {
+                                ui.label("💡 Compute the FFT first!");
+                                return;
+                            }
+                        }
+                    };
+
+                    let headers = ["Frequency", "Amplitude", "Phase (rad)"];
+                    egui_extras::TableBuilder::new(ui)
+                        .striped(true)
+                        .resizable(true)
+                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                        .columns(egui_extras::Column::auto().at_least(80.0), 2)
+                        .column(egui_extras::Column::remainder())
+                        .header(22.0, |mut header| {
+                            for title in headers {
+                                header.col(|ui| {
+                                    ui.strong(title);
+                                });
+                            }
+                        })
+                        .body(|body| {
+                            body.rows(18.0, main_harmonics.len(), |mut row| {
+                                let (f, c) = &main_harmonics[row.index()];
+                                row.col(|ui| {
+                                    ui.label(format!("{} Hz", f));
+                                });
+                                row.col(|ui| {
+                                    ui.label(format!("{:.2}", c.norm()));
+                                });
+                                row.col(|ui| {
+                                    ui.label(format!("{:.2}", c.arg()));
+                                });
+                            });
+                        });
+
+                    egui::Frame::canvas(ui.style()).show(ui, |ui| {
+                        ui.request_repaint();
+                        let time = ui.input(|i| i.time);
+
+                        let desired_size = ui.available_width() * vec2(1.0, 0.35);
+                        let (_id, rect) = ui.allocate_space(desired_size);
+
+                        let to_screen = emath::RectTransform::from_to(
+                            Rect::from_x_y_ranges(0.0..=1.0, -1.0..=1.0),
+                            rect,
+                        );
+
+                        let largest_amp = main_harmonics
+                            .iter()
+                            .find(|(f, _)| *f != 0)
+                            .map(|(_, c)| c.norm())
+                            .unwrap_or(main_harmonics[0].1.norm());
+
+                        let mut shapes = vec![];
+                        for (f, c) in main_harmonics {
+                            let mode = *f as f64;
+                            if mode == 0.0 {
+                                continue;
+                            }
+
+                            let n = 120;
+                            let speed = 1.5;
+
+                            let points: Vec<Pos2> = (0..=n)
+                                .map(|i| {
+                                    let t = i as f64 / (n as f64);
+                                    let amp = (time * speed * mode).sin() * mode.signum();
+                                    let y = (c.norm() / largest_amp)
+                                        * amp
+                                        * (t * core::f64::consts::TAU * 0.5 * mode).sin();
+                                    to_screen * pos2(t as f32, y as f32)
+                                })
+                                .collect();
+
+                            shapes.push(egui::Shape::line(
+                                points,
+                                egui::epaint::PathStroke::new(1.5, Color32::WHITE),
+                            ));
+                        }
+
+                        ui.painter().extend(shapes);
                     });
                 });
 

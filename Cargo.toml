@@ -13,6 +13,7 @@ targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
 [dependencies]
 egui = "0.37.0"
 eframe = { version = "0.37.0" }
+egui_extras = "0.37"
 log = "0.4.35"
 rustfft = { version = "6.4.1", features = ["wasm_simd"] }
 vector2d = "3.1.1"

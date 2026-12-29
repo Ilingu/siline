@@ -14,7 +14,7 @@ pub fn compute_km(m: isize, n: isize) -> isize {
 }
 
 /// x: Vec<(k_m, x_m)>
-fn reconstruction_points(
+fn reconstruct_points(
     x: &[(isize, Complex<f64>)],
     num_points: usize,
     closed: bool,
@@ -45,13 +45,21 @@ fn compressed_fft(x: &mut Vec<(isize, Complex<f64>)>, M: usize, K: usize) -> (us
         .iter()
         .map(|(k_m, _)| k_m.unsigned_abs())
         .fold(0, usize::max);
-    let largest_mod = x.iter().map(|(_, c)| c.norm()).fold(0.0, f64::max);
+    let largest_amp = x.iter().map(|(_, c)| c.norm()).fold(0.0, f64::max);
 
-    x.retain(|(k_m, c)| k_m.unsigned_abs() <= K && c.norm() > largest_mod * EPSILON);
+    x.retain(|(k_m, c)| k_m.unsigned_abs() <= K && c.norm() > largest_amp * EPSILON);
     x.sort_by(|(_, a), (_, b)| b.norm().total_cmp(&a.norm()));
     x.truncate(M); // keep the M largest
 
-    (largest_freq, largest_mod)
+    (largest_freq, largest_amp)
+}
+
+pub struct ReconstructedShape {
+    pub reconstructed_points: Vec<Pos2>,
+    /// Vec<(k_m, x_m)>
+    pub harmonics: Vec<(isize, Complex<f64>)>,
+    /// (largest_freq, largest_amp)
+    pub largest: (usize, f64),
 }
 
 impl Shape {
@@ -114,15 +122,23 @@ impl Shape {
         &self,
         n_sample: usize,
         compression_params: Option<(usize, usize)>,
-    ) -> Result<(Vec<Pos2>, Option<(usize, f64)>), String> {
+    ) -> Result<ReconstructedShape, String> {
         let mut frequency_shape = self.fft(n_sample)?;
-        let largest = compression_params.map(|(m, k)| compressed_fft(&mut frequency_shape, m, k));
+        let largest = match compression_params {
+            Some((m, k)) => compressed_fft(&mut frequency_shape, m, k),
+            None => compressed_fft(&mut frequency_shape, n_sample, usize::MAX),
+        };
 
-        let recontructed = reconstruction_points(&frequency_shape, NUM_POINTS, self.is_closed())
-            .iter()
-            .map(|Complex { re, im }| egui::pos2(*re as f32, *im as f32))
-            .collect();
+        let reconstructed_points =
+            reconstruct_points(&frequency_shape, NUM_POINTS, self.is_closed())
+                .iter()
+                .map(|Complex { re, im }| egui::pos2(*re as f32, *im as f32))
+                .collect();
 
-        Ok((recontructed, largest))
+        Ok(ReconstructedShape {
+            reconstructed_points,
+            harmonics: frequency_shape,
+            largest,
+        })
     }
 }
