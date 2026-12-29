@@ -4,7 +4,7 @@ use egui::{
 use vector2d::Vector2D;
 
 use crate::{
-    N_SAMPLE, Point,
+    N_SAMPLE, NUM_POINTS, Point, curve_centroid,
     shape::{
         Shape,
         curves::{CurveKind, line::Line, painted_curve::PaintedCurve, spline::Spline},
@@ -29,6 +29,10 @@ pub struct SilineApp {
     live_mode: bool,
     force_compute_fft: bool,
     num_harmonics: usize,
+    /// epicycles, between 0 (beginning) and 1 (end)
+    animation_tick: Option<f64>,
+    animation_pause: bool,
+    animation_speed: f64,
 
     // the shape
     drawing_shape: Shape,
@@ -80,6 +84,9 @@ impl Default for SilineApp {
             live_mode: false,
             force_compute_fft: false,
             num_harmonics: 5,
+            animation_tick: None,
+            animation_pause: false,
+            animation_speed: 0.001,
 
             drawing_shape: default_shape,
             cached_reconstructed_shape: egui::Shape::Noop,
@@ -99,22 +106,18 @@ impl SilineApp {
     pub fn compute_fft_reconstruction_and_cache(&mut self, to_screen: egui::emath::RectTransform) {
         self.fft_result = None;
 
-        match self
-            .drawing_shape
-            .compute_reconstructed_shape(self.n_sample, self.compression)
-        {
+        match self.drawing_shape.compute_reconstructed_shape(
+            self.n_sample,
+            to_screen,
+            self.compression,
+        ) {
             Ok(rs) => {
-                let reconstructed_shape: Vec<_> = rs
-                    .reconstructed_points
-                    .iter()
-                    .map(|p| to_screen.transform_pos(*p))
-                    .collect();
-
-                self.fft_result = Some(Ok(rs));
                 self.cached_reconstructed_shape = egui::Shape::Path(PathShape::line(
-                    reconstructed_shape,
+                    rs.reconstructed_points.clone(),
                     Stroke::new(2.0, Color32::LIGHT_BLUE),
                 ));
+
+                self.fft_result = Some(Ok(rs));
             }
             Err(why) => self.fft_result = Some(Err(why)),
         };
@@ -234,12 +237,81 @@ impl SilineApp {
         if ((self.live_mode && self.has_changed) || self.force_compute_fft)
             && let Some(vrect) = self.drawing_shape_rect
         {
+            self.animation_tick = None;
             let to_screen = emath::RectTransform::from_to(vrect, response.rect);
             self.compute_fft_reconstruction_and_cache(to_screen);
         }
 
-        painter.add(self.cached_reconstructed_shape.clone());
+        if self.animation_tick.is_none() {
+            painter.add(self.cached_reconstructed_shape.clone());
+        }
+        self.handle_epicycle_animation(ui);
+
         response
+    }
+
+    fn handle_epicycle_animation(&mut self, ui: &mut Ui) {
+        // data extraction
+        let tick = match self.animation_tick.as_mut() {
+            Some(t) if (0.0..=1.0).contains(t) => t,
+            _ => {
+                self.animation_tick = None;
+                return;
+            }
+        };
+
+        let (mut reconstructed_points, harmonics) = match &self.fft_result {
+            Some(Ok(rs)) => (rs.reconstructed_points.clone(), &rs.harmonics),
+            _ => {
+                self.animation_tick = None;
+                return;
+            }
+        };
+
+        let mut offset = match curve_centroid(&reconstructed_points) {
+            Some(center) => center,
+            None => {
+                self.animation_tick = None;
+                return;
+            }
+        };
+
+        let truncate_len = (*tick * (reconstructed_points.len() as f64)).floor() as usize;
+        reconstructed_points.truncate(truncate_len);
+
+        // partial reconstructed shape.
+        let partial_shape = egui::Shape::Path(PathShape::line(
+            reconstructed_points,
+            egui::epaint::PathStroke::new(2.0, Color32::RED),
+        ));
+
+        let mut circles: Vec<egui::Shape> = vec![];
+        let mut lines: Vec<egui::Shape> = vec![];
+
+        for (f, c) in harmonics {
+            if *f == 0 {
+                continue;
+            }
+            let (r, arg) = c.to_polar();
+            let circle =
+                egui::Shape::circle_stroke(offset, r as f32, Stroke::new(1.0, Color32::WHITE));
+
+            offset += vec2(
+                (r as f32) * (arg as f32).cos(),
+                (r as f32) * (arg as f32).sin(),
+            );
+
+            circles.push(circle);
+        }
+
+        ui.painter().add(partial_shape);
+        ui.painter().extend(circles);
+        ui.painter().extend(lines);
+
+        if !self.animation_pause {
+            *tick += self.animation_speed;
+            ui.request_repaint();
+        }
     }
 }
 
@@ -285,6 +357,7 @@ impl SilineApp {
                 ui.label("Right click on a spline control point to add a new control point.");
                 ui.separator();
 
+                // curve option
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("curve_kind_combo")
                         .selected_text(self.selected_curve_kind.label())
@@ -317,6 +390,7 @@ impl SilineApp {
 
                 ui.separator();
 
+                // manage curves
                 ui.horizontal(|ui| {
                     ui.label(format!("Curves: {}", self.drawing_shape.curves_len()));
                     if ui.button("Clear shape").clicked() {
@@ -345,6 +419,7 @@ impl SilineApp {
 
                 ui.separator();
 
+                // fft controls
                 ui.vertical_centered(|ui| {
                     ui.label(
                         RichText::new("FFT")
@@ -378,6 +453,7 @@ impl SilineApp {
                     }
                 });
 
+                // fft compression
                 let compression =
                     ui.checkbox(&mut self.compression.is_some(), "Enable compression");
                 if compression.clicked() {
@@ -428,7 +504,7 @@ impl SilineApp {
                     ui.label(format!("Largest frequency is {freq_bound} Hz"));
                 }
 
-                // display main harmonics 5 max: table + dancing strings
+                // display main harmonics
                 ui.collapsing("Click to see the main harmonics", |ui| {
                     ui.add(
                         egui::DragValue::new(&mut self.num_harmonics)
@@ -460,6 +536,7 @@ impl SilineApp {
                         }
                     };
 
+                    // table
                     let headers = ["Frequency", "Amplitude", "Phase (rad)"];
                     egui_extras::TableBuilder::new(ui)
                         .striped(true)
@@ -489,6 +566,7 @@ impl SilineApp {
                             });
                         });
 
+                    // dancing strings
                     egui::Frame::canvas(ui.style()).show(ui, |ui| {
                         ui.request_repaint();
                         let time = ui.input(|i| i.time);
@@ -538,9 +616,36 @@ impl SilineApp {
                     });
                 });
 
-                if ui.button("See the epicycles animation").clicked() {
-                    self.drawing_shape.make_closed();
-                    self.has_changed = true;
+                match self.animation_tick {
+                    Some(tick) => {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}%", (tick * 100.0).floor() as usize));
+
+                            let pause_status = if self.animation_pause {
+                                "Resume"
+                            } else {
+                                "Pause"
+                            };
+                            ui.toggle_value(&mut self.animation_pause, pause_status);
+                            if ui.button("Stop").clicked() {
+                                self.animation_tick = None;
+                            }
+
+                            let label = ui.label("Speed:");
+                            ui.add(
+                                egui::Slider::new(&mut self.animation_speed, 1e-6..=0.01)
+                                    .suffix(" %/frame")
+                                    .step_by(1e-5)
+                                    .drag_value_speed(0.1),
+                            )
+                            .labelled_by(label.id);
+                        });
+                    }
+                    None => {
+                        if ui.button("See the epicycles animation").clicked() {
+                            self.animation_tick = Some(0.0);
+                        }
+                    }
                 }
 
                 ui.separator();

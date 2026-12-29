@@ -121,6 +121,7 @@ impl Shape {
     pub fn compute_reconstructed_shape(
         &self,
         n_sample: usize,
+        to_screen: egui::emath::RectTransform,
         compression_params: Option<(usize, usize)>,
     ) -> Result<ReconstructedShape, String> {
         let mut frequency_shape = self.fft(n_sample)?;
@@ -133,6 +134,7 @@ impl Shape {
             reconstruct_points(&frequency_shape, NUM_POINTS, self.is_closed())
                 .iter()
                 .map(|Complex { re, im }| egui::pos2(*re as f32, *im as f32))
+                .map(|p| to_screen.transform_pos(p))
                 .collect();
 
         Ok(ReconstructedShape {
