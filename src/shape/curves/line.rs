@@ -1,4 +1,7 @@
-use crate::{Point, shape::ShapeEntity};
+use crate::{
+    Point,
+    shape::{ShapeEntity, TAG_LINE},
+};
 
 #[derive(Clone, Debug)]
 /// A Rust implementation of Bézier Spline
@@ -40,6 +43,13 @@ impl ShapeEntity for Line {
     }
     fn is_empty(&self) -> bool {
         false
+    }
+
+    fn file_tag(&self) -> u32 {
+        TAG_LINE
+    }
+    fn file_points(&self) -> &[Point] {
+        &self.points
     }
 }
 

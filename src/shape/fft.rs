@@ -1,4 +1,8 @@
-use std::f64::consts::PI;
+use std::{
+    error::Error,
+    f64::consts::PI,
+    io::{Cursor, Read},
+};
 
 use egui::Pos2;
 use rustfft::{
@@ -60,6 +64,116 @@ pub struct ReconstructedShape {
     pub harmonics: Vec<(isize, Complex<f64>)>,
     /// (largest_freq, largest_amp)
     pub largest: (usize, f64),
+}
+
+impl ReconstructedShape {
+    pub fn from_file(
+        file: &[u8],
+        to_screen: egui::emath::RectTransform,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut b4 = [0u8; 4];
+        let mut b8 = [0u8; 8];
+
+        let mut r = Cursor::new(file);
+
+        // read format
+        r.read_exact(&mut b4)?;
+        if &b4 != b"HARM" {
+            return Err("bad magic".into());
+        }
+        r.read_exact(&mut b4)?;
+        if u32::from_le_bytes(b4) != 0 {
+            return Err("unsupported filetype".into());
+        }
+
+        r.read_exact(&mut b4)?;
+        let is_closed = u32::from_le_bytes(b4) == 1;
+
+        // read sample size
+        r.read_exact(&mut b8)?;
+        let n_sample = usize::try_from(u64::from_le_bytes(b8))?;
+
+        // read compression
+        let mut compression_params = None;
+
+        r.read_exact(&mut b4)?;
+        if u32::from_le_bytes(b4) == 1 {
+            compression_params = {
+                r.read_exact(&mut b8)?;
+                let one = usize::try_from(u64::from_le_bytes(b8))?;
+                r.read_exact(&mut b8)?;
+                Some((one, usize::try_from(u64::from_le_bytes(b8))?))
+            };
+        }
+
+        // read harmonics
+        r.read_exact(&mut b8)?;
+        let count = u64::from_le_bytes(b8);
+
+        let mut frequency_shape = Vec::new();
+        for _ in 0..count {
+            r.read_exact(&mut b8)?;
+            let n = isize::try_from(i64::from_le_bytes(b8))?;
+            r.read_exact(&mut b8)?;
+            let re = f64::from_le_bytes(b8);
+            r.read_exact(&mut b8)?;
+            let im = f64::from_le_bytes(b8);
+            frequency_shape.push((n, Complex::new(re, im)));
+        }
+
+        let largest = match compression_params {
+            Some((m, k)) => compressed_fft(&mut frequency_shape, m, k),
+            None => compressed_fft(&mut frequency_shape, n_sample, usize::MAX),
+        };
+
+        let reconstructed_points = reconstruct_points(&frequency_shape, NUM_POINTS, is_closed)
+            .iter()
+            .map(|Complex { re, im }| egui::pos2(*re as f32, *im as f32))
+            .map(|p| to_screen.transform_pos(p))
+            .collect();
+
+        Ok(ReconstructedShape {
+            reconstructed_points,
+            harmonics: frequency_shape,
+            largest,
+        })
+    }
+
+    pub fn to_file(
+        &self,
+        is_closed: bool,
+        n_sample: usize,
+        compression_params: Option<(usize, usize)>,
+    ) -> Vec<u8> {
+        let compression_size = if compression_params.is_some() { 16 } else { 0 };
+        let mut out = Vec::with_capacity(32 + compression_size + 24 * self.harmonics.len());
+
+        // write format
+        out.extend_from_slice(b"HARM");
+        out.extend_from_slice(&0u32.to_le_bytes());
+
+        out.extend_from_slice(&u32::from(is_closed).to_le_bytes());
+
+        // write sample size
+        out.extend_from_slice(&(n_sample as u64).to_le_bytes());
+
+        // write compression
+        out.extend_from_slice(&u32::from(compression_params.is_some()).to_le_bytes());
+        if let Some((m, k)) = compression_params {
+            out.extend_from_slice(&(m as u64).to_le_bytes());
+            out.extend_from_slice(&(k as u64).to_le_bytes());
+        }
+
+        // write harmonics
+        out.extend_from_slice(&(self.harmonics.len() as u64).to_le_bytes());
+        for (n, c) in &self.harmonics {
+            out.extend_from_slice(&(*n as i64).to_le_bytes());
+            out.extend_from_slice(&c.re.to_le_bytes());
+            out.extend_from_slice(&c.im.to_le_bytes());
+        }
+
+        out
+    }
 }
 
 impl Shape {

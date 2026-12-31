@@ -1,7 +1,12 @@
-use egui::{Pos2, emath::RectTransform};
-use vector2d::Vector2D;
+use std::{error::Error, f64::consts::PI};
 
-use crate::{Point, shape::ShapeEntity, to_pos2};
+use egui::{Pos2, Rect, emath::RectTransform, vec2};
+
+use crate::{
+    NUM_POINTS, Point,
+    shape::{ShapeEntity, TAG_PAINTED},
+    to_pos2,
+};
 
 #[derive(Clone, Debug)]
 /// A Rust implementation of Bézier Spline
@@ -62,6 +67,13 @@ impl ShapeEntity for PaintedCurve {
     fn is_empty(&self) -> bool {
         self.point_len() <= 1
     }
+
+    fn file_tag(&self) -> u32 {
+        TAG_PAINTED
+    }
+    fn file_points(&self) -> &[Point] {
+        &self.points
+    }
 }
 
 impl PaintedCurve {
@@ -69,6 +81,38 @@ impl PaintedCurve {
         Self {
             points: points.to_vec(),
         }
+    }
+
+    pub fn from_parametric(
+        (x, y): &(String, String),
+        screen_rect: Rect,
+    ) -> Result<Self, Box<dyn Error>> {
+        let xexpr: meval::Expr = x.parse()?;
+        let yexpr: meval::Expr = y.parse()?;
+
+        let fx = xexpr.bind("t")?;
+        let fy = yexpr.bind("t")?;
+
+        let screen_transform = egui::emath::RectTransform::from_to(
+            Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)),
+            screen_rect,
+        );
+
+        let points: Vec<Point> = (0..NUM_POINTS)
+            .map(|n| {
+                let theta = 2.0 * PI * ((n / NUM_POINTS) as f64);
+                Point::new(fx(theta), fy(theta))
+            })
+            .collect();
+
+        // check out of bound
+        // for p in points.iter() {
+        //     if !screen_transform.to().contains(to_pos2(*p)) {
+        //         return Err("Out of bound".into());
+        //     }
+        // }
+
+        Ok(Self { points })
     }
 
     /// only if C0!
@@ -90,14 +134,14 @@ impl PaintedCurve {
         }
 
         // convert to struct
-        let real_offset = match offset == Vector2D::new(0.0, 0.0) {
-            true => Vector2D::new(0.0, 0.0),
+        let real_offset = match offset == Point::new(0.0, 0.0) {
+            true => Point::new(0.0, 0.0),
             false => lines
                 .first()
                 .and_then(|l| l.first())
                 .map(|p| {
                     let Pos2 { x, y } = screen_transform.transform_pos(*p);
-                    offset - Vector2D::new(x as f64, y as f64)
+                    offset - Point::new(x as f64, y as f64)
                 })
                 .ok_or("This curve is empty")?,
         };
@@ -107,7 +151,7 @@ impl PaintedCurve {
             .flatten()
             .map(|p| {
                 let Pos2 { x, y } = screen_transform.transform_pos(p);
-                Vector2D::new(x as f64, y as f64) + real_offset
+                Point::new(x as f64, y as f64) + real_offset
             })
             .collect();
 

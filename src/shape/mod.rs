@@ -1,18 +1,26 @@
+use std::{
+    error::Error,
+    io::{Cursor, Read},
+};
+
 use dyn_clone::DynClone;
 use egui::{
     Color32,
     epaint::{PathShape, PathStroke},
 };
-use vector2d::Vector2D;
 
 use crate::{
     NUM_POINTS, Point,
-    shape::curves::{CurveKind, line::Line, spline::Spline},
+    shape::curves::{CurveKind, line::Line, painted_curve::PaintedCurve, spline::Spline},
     to_pos2,
 };
 
 pub mod curves;
 pub mod fft;
+
+pub const TAG_SPLINE: u32 = 0;
+pub const TAG_PAINTED: u32 = 1;
+pub const TAG_LINE: u32 = 2;
 
 pub trait ShapeEntity: std::fmt::Debug + DynClone {
     fn get_mut_points(&mut self) -> Vec<&mut Point>;
@@ -26,6 +34,9 @@ pub trait ShapeEntity: std::fmt::Debug + DynClone {
     fn point_len(&self) -> usize;
     fn lenght(&self) -> usize;
     fn is_empty(&self) -> bool;
+
+    fn file_tag(&self) -> u32;
+    fn file_points(&self) -> &[Point];
 }
 dyn_clone::clone_trait_object!(ShapeEntity);
 
@@ -37,7 +48,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         if self.curves.is_empty() {
             return false;
         }
@@ -109,17 +120,17 @@ impl Shape {
             .last()
             .and_then(|e| e.get_points().last().cloned())
             .cloned()
-            .unwrap_or(Vector2D::new(0.0, 0.0));
+            .unwrap_or(Point::new(0.0, 0.0));
 
         match curve_kind {
             CurveKind::Spline => self.add_curve(Box::new(Spline::new(&[
-                Vector2D::new(0.0, 0.0) + offset,
-                Vector2D::new(10.0, 10.0) + offset,
-                Vector2D::new(20.0, 20.0) + offset,
+                Point::new(0.0, 0.0) + offset,
+                Point::new(10.0, 10.0) + offset,
+                Point::new(20.0, 20.0) + offset,
             ]))),
             CurveKind::Line => self.add_curve(Box::new(Line::new(
-                Vector2D::new(0.0, 0.0) + offset,
-                Vector2D::new(10.0, 10.0) + offset,
+                Point::new(0.0, 0.0) + offset,
+                Point::new(10.0, 10.0) + offset,
             ))),
             _ => {}
         };
@@ -204,5 +215,99 @@ impl From<Shape> for egui::epaint::Shape {
         }
 
         Self::Path(PathShape::line(points, PathStroke::new(2.0, Color32::RED)))
+    }
+}
+
+/* IMPORT&EXPORT */
+
+fn read_u32(r: &mut impl Read) -> std::io::Result<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b)?;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn read_u64(r: &mut impl Read) -> std::io::Result<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+fn read_f64(r: &mut impl Read) -> std::io::Result<f64> {
+    Ok(f64::from_bits(read_u64(r)?))
+}
+
+// The only two functions that depend on the definition of Point
+fn write_point(out: &mut Vec<u8>, p: &Point) {
+    out.extend_from_slice(&p.x.to_le_bytes());
+    out.extend_from_slice(&p.y.to_le_bytes());
+}
+
+fn read_point(r: &mut impl Read) -> std::io::Result<Point> {
+    let x = read_f64(r)?;
+    let y = read_f64(r)?;
+    Ok(Point { x, y })
+}
+
+impl Shape {
+    pub fn to_file(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+
+        // write format
+        out.extend_from_slice(b"SHAP");
+        out.extend_from_slice(&1u32.to_le_bytes());
+
+        // write curves
+        out.extend_from_slice(&(self.curves.len() as u64).to_le_bytes());
+        for curve in &self.curves {
+            let points = curve.file_points();
+            out.extend_from_slice(&curve.file_tag().to_le_bytes());
+            out.extend_from_slice(&(points.len() as u64).to_le_bytes());
+            for p in points {
+                write_point(&mut out, p);
+            }
+        }
+
+        out
+    }
+
+    pub fn from_file(file: &[u8]) -> Result<Self, Box<dyn Error>> {
+        let mut r = Cursor::new(file);
+
+        // read format
+        let mut magic = [0u8; 4];
+        r.read_exact(&mut magic)?;
+        if &magic != b"SHAP" {
+            return Err("bad magic".into());
+        }
+        if read_u32(&mut r)? != 1 {
+            return Err("unsupported filetype".into());
+        }
+
+        // read curves
+        let curve_count = read_u64(&mut r)?;
+        let mut curves: Vec<Curve> = Vec::new();
+        for _ in 0..curve_count {
+            let tag = read_u32(&mut r)?;
+            let point_count = read_u64(&mut r)?;
+
+            let mut points = Vec::new();
+            for _ in 0..point_count {
+                points.push(read_point(&mut r)?);
+            }
+
+            let curve: Curve = match tag {
+                TAG_SPLINE => Box::new(Spline { points }),
+                TAG_PAINTED => Box::new(PaintedCurve { points }),
+                TAG_LINE => Box::new(Line {
+                    points: points
+                        .try_into()
+                        .map_err(|_| "line must have exactly 2 points")?,
+                }),
+                _ => return Err(format!("unknown curve type {tag}").into()),
+            };
+            curves.push(curve);
+        }
+
+        Ok(Shape { curves })
     }
 }

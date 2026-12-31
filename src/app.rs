@@ -1,16 +1,21 @@
 use egui::{
     Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, emath, epaint::PathShape, pos2, vec2,
 };
+use rustfft::num_complex::Complex;
+use std::{
+    io::{Cursor, Read},
+    sync::mpsc::{Receiver, Sender, channel},
+};
 use vector2d::Vector2D;
 
 use crate::{
-    N_SAMPLE, NUM_POINTS, Point, curve_centroid,
+    N_SAMPLE, Point,
     shape::{
         Shape,
         curves::{CurveKind, line::Line, painted_curve::PaintedCurve, spline::Spline},
         fft::ReconstructedShape,
     },
-    to_pos2,
+    spawn, to_pos2,
 };
 
 pub struct SilineApp {
@@ -21,6 +26,7 @@ pub struct SilineApp {
     // controls
     has_changed: bool,
     selected_curve_kind: CurveKind,
+    parametric_curve: (String, String),
     remove_idx: String,
     /// (M,K)
     compression: Option<(usize, usize)>,
@@ -36,7 +42,8 @@ pub struct SilineApp {
 
     // the shape
     drawing_shape: Shape,
-    drawing_shape_rect: Option<egui::Rect>,
+    drawing_rect: Option<egui::Rect>,
+    plotting_rect: Option<egui::Rect>,
     fft_result: Option<Result<ReconstructedShape, String>>,
     cached_reconstructed_shape: egui::Shape,
 
@@ -46,6 +53,11 @@ pub struct SilineApp {
     painting_stroke: Stroke,
     painting_rect: Option<egui::Rect>,
     painting_error: String,
+
+    // importing/exporting
+    tx: Sender<(String, Vec<u8>)>,
+    rx: Receiver<(String, Vec<u8>)>,
+    file: Option<(String, Vec<u8>)>,
 }
 
 impl Default for SilineApp {
@@ -53,24 +65,23 @@ impl Default for SilineApp {
         let default_shape = Shape {
             curves: vec![
                 Box::new(Spline::new(&[
-                    Vector2D::new(50.0, 50.0),
-                    Vector2D::new(60.0, 250.0),
-                    Vector2D::new(200.0, 200.0),
-                    Vector2D::new(225.0, 225.0),
-                    Vector2D::new(250.0, 50.0),
+                    Point::new(50.0, 50.0),
+                    Point::new(60.0, 250.0),
+                    Point::new(200.0, 200.0),
+                    Point::new(225.0, 225.0),
+                    Point::new(250.0, 50.0),
                 ])),
                 Box::new(Spline::new(&[
-                    Vector2D::new(250.0, 50.0),
-                    Vector2D::new(500.0, 250.0),
-                    Vector2D::new(350.0, 350.0),
-                    Vector2D::new(350.0, 400.0),
+                    Point::new(250.0, 50.0),
+                    Point::new(500.0, 250.0),
+                    Point::new(350.0, 350.0),
+                    Point::new(350.0, 400.0),
                 ])),
-                Box::new(Line::new(
-                    Vector2D::new(350.0, 400.0),
-                    Vector2D::new(50.0, 600.0),
-                )),
+                Box::new(Line::new(Point::new(350.0, 400.0), Point::new(50.0, 600.0))),
             ],
         };
+
+        let (tx, rx) = channel();
 
         Self {
             open_painting_win: false,
@@ -78,6 +89,7 @@ impl Default for SilineApp {
 
             has_changed: true,
             selected_curve_kind: CurveKind::default(),
+            parametric_curve: (String::default(), String::default()),
             remove_idx: String::default(),
             compression: None,
             n_sample: N_SAMPLE,
@@ -90,13 +102,18 @@ impl Default for SilineApp {
 
             drawing_shape: default_shape,
             cached_reconstructed_shape: egui::Shape::Noop,
-            drawing_shape_rect: None,
+            drawing_rect: None,
+            plotting_rect: None,
             fft_result: None,
 
             painting_lines: vec![],
             painting_stroke: Stroke::new(1.0, Color32::from_rgb(25, 200, 100)),
             painting_rect: None,
             painting_error: String::default(),
+
+            tx,
+            rx,
+            file: None,
         }
     }
 }
@@ -114,7 +131,7 @@ impl SilineApp {
             Ok(rs) => {
                 self.cached_reconstructed_shape = egui::Shape::Path(PathShape::line(
                     rs.reconstructed_points.clone(),
-                    Stroke::new(2.0, Color32::LIGHT_BLUE),
+                    Stroke::new(2.0, Color32::YELLOW),
                 ));
 
                 self.fft_result = Some(Ok(rs));
@@ -147,7 +164,7 @@ impl SilineApp {
             Rect::from_min_size(Pos2::ZERO, response.rect.size()),
             response.rect,
         );
-        self.drawing_shape_rect = Some(response.rect);
+        self.drawing_rect = Some(response.rect);
 
         let mut mark_for_addition = None;
         let mut mark_for_deletion = None;
@@ -197,11 +214,11 @@ impl SilineApp {
                         self.has_changed = true;
                     }
 
-                    Vector2D::new(x as f64, y as f64)
+                    Point::new(x as f64, y as f64)
                 };
                 *point = {
                     let Pos2 { x, y } = to_screen.from().clamp(to_pos2(*point));
-                    Vector2D::new(x as f64, y as f64)
+                    Point::new(x as f64, y as f64)
                 };
 
                 let point_in_screen = to_screen.transform_pos(to_pos2(*point));
@@ -233,24 +250,29 @@ impl SilineApp {
 
     pub fn plot_reconstruction(&mut self, ui: &mut Ui) -> egui::Response {
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
+        self.plotting_rect = Some(response.rect);
 
-        if ((self.live_mode && self.has_changed) || self.force_compute_fft)
-            && let Some(vrect) = self.drawing_shape_rect
-        {
-            self.animation_tick = None;
+        if let Some(vrect) = self.drawing_rect {
             let to_screen = emath::RectTransform::from_to(vrect, response.rect);
-            self.compute_fft_reconstruction_and_cache(to_screen);
-        }
 
-        if self.animation_tick.is_none() {
-            painter.add(self.cached_reconstructed_shape.clone());
+            // re compute cache
+            if (self.live_mode && self.has_changed) || self.force_compute_fft {
+                self.animation_tick = None;
+                self.compute_fft_reconstruction_and_cache(to_screen);
+            }
+
+            // display static cache if not animated
+            if self.animation_tick.is_none() {
+                painter.add(self.cached_reconstructed_shape.clone());
+            }
+
+            self.handle_epicycle_animation(ui, to_screen);
         }
-        self.handle_epicycle_animation(ui);
 
         response
     }
 
-    fn handle_epicycle_animation(&mut self, ui: &mut Ui) {
+    fn handle_epicycle_animation(&mut self, ui: &mut Ui, to_screen: emath::RectTransform) {
         // data extraction
         let tick = match self.animation_tick.as_mut() {
             Some(t) if (0.0..=1.0).contains(t) => t,
@@ -268,13 +290,7 @@ impl SilineApp {
             }
         };
 
-        let mut offset = match curve_centroid(&reconstructed_points) {
-            Some(center) => center,
-            None => {
-                self.animation_tick = None;
-                return;
-            }
-        };
+        let mut offset = to_screen.transform_pos(Pos2::ZERO);
 
         let truncate_len = (*tick * (reconstructed_points.len() as f64)).floor() as usize;
         reconstructed_points.truncate(truncate_len);
@@ -285,23 +301,29 @@ impl SilineApp {
             egui::epaint::PathStroke::new(2.0, Color32::RED),
         ));
 
+        // epicycles
         let mut circles: Vec<egui::Shape> = vec![];
         let mut lines: Vec<egui::Shape> = vec![];
 
         for (f, c) in harmonics {
-            if *f == 0 {
-                continue;
-            }
-            let (r, arg) = c.to_polar();
-            let circle =
-                egui::Shape::circle_stroke(offset, r as f32, Stroke::new(1.0, Color32::WHITE));
+            let r = c.norm();
+            let current_value = {
+                let cv =
+                    *c * Complex::cis(2.0 * std::f64::consts::PI * (*f as f64) * (*tick / 2.0));
+                vec2(cv.re as f32, cv.im as f32)
+            };
 
-            offset += vec2(
-                (r as f32) * (arg as f32).cos(),
-                (r as f32) * (arg as f32).sin(),
+            let circle =
+                egui::Shape::circle_stroke(offset, r as f32, Stroke::new(1.0, Color32::DARK_GRAY));
+            let line = egui::Shape::line_segment(
+                [offset, offset + current_value],
+                Stroke::new(1.0, Color32::WHITE),
             );
 
+            offset += current_value;
+
             circles.push(circle);
+            lines.push(line);
         }
 
         ui.painter().add(partial_shape);
@@ -342,6 +364,7 @@ impl SilineApp {
             .resizable([true, true]) // resizable so we can shrink if the text edit grows
             .vscroll(true)
             .default_width(280.0)
+            .default_height(480.0)
             .default_pos(pos2(ui.available_width() - 290.0, 10.0))
             .constrain_to(ui.available_rect_before_wrap())
             .show(ui, |ui| {
@@ -383,6 +406,38 @@ impl SilineApp {
                     }
                     ui.toggle_value(&mut self.open_painting_win, "🖊️ Painting");
                 });
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let label = ui.label("x(t)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.parametric_curve.0)
+                                    .hint_text("sin(t)^3"),
+                            )
+                            .labelled_by(label.id);
+                        });
+
+                        ui.horizontal(|ui| {
+                            let label = ui.label("y(t)");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.parametric_curve.1)
+                                    .hint_text("(13*cos(t)-5*cos(2*t)-2*cos(3*t)-cos(4*t))/16"),
+                            )
+                            .labelled_by(label.id);
+                        });
+                    });
+
+                    if ui.button("Add parametric").clicked()
+                        && let Some(drect) = self.drawing_rect
+                        && let Ok(c) = PaintedCurve::from_parametric(&self.parametric_curve, drect)
+                    {
+                        self.drawing_shape.curves.clear();
+                        self.drawing_shape.add_curve(Box::new(c));
+                        self.has_changed = true;
+                    }
+                });
+
                 if ui.button("Close shape").clicked() {
                     self.drawing_shape.make_closed();
                     self.has_changed = true;
@@ -568,6 +623,9 @@ impl SilineApp {
 
                     // dancing strings
                     egui::Frame::canvas(ui.style()).show(ui, |ui| {
+                        if main_harmonics.is_empty() {
+                            return;
+                        }
                         ui.request_repaint();
                         let time = ui.input(|i| i.time);
 
@@ -653,10 +711,77 @@ impl SilineApp {
                 // save and export options
                 ui.vertical_centered(|ui| {
                     ui.label(
+                        RichText::new("Import")
+                            .font(egui::FontId::proportional(16.0))
+                            .color(Color32::WHITE),
+                    );
+                    if ui.button("Open file (.fs or .app)...").clicked() {
+                        let tx = self.tx.clone();
+                        let ctx = ui.ctx().clone();
+                        // Create the dialog on the UI thread (macOS needs this)
+                        let dialog = rfd::AsyncFileDialog::new().pick_file();
+                        spawn(async move {
+                            if let Some(file) = dialog.await {
+                                let bytes = file.read().await;
+                                let _ = tx.send((file.file_name(), bytes));
+                                ctx.request_repaint(); // wake the UI up
+                            }
+                        });
+                    }
+                });
+
+                ui.separator();
+
+                ui.vertical_centered(|ui| {
+                    ui.label(
                         RichText::new("Save and export")
                             .font(egui::FontId::proportional(16.0))
                             .color(Color32::WHITE),
                     );
+                });
+
+                ui.horizontal(|ui| {
+                    if ui.button("Export drawing").clicked() {
+                        let bytes = self.drawing_shape.to_file();
+                        let ctx = ui.ctx().clone();
+
+                        // Create the dialog on the UI thread (macOS needs this)
+                        let dialog = rfd::AsyncFileDialog::new()
+                            .set_file_name("export.app")
+                            .save_file();
+
+                        spawn(async move {
+                            // None means the user cancelled
+                            if let Some(file) = dialog.await {
+                                let _ = file.write(&bytes).await.map_err(|e| e.to_string());
+                                ctx.request_repaint();
+                            }
+                        });
+                    }
+
+                    if ui.button("Export FFT").clicked()
+                        && let Some(Ok(rs)) = &self.fft_result
+                    {
+                        let bytes = rs.to_file(
+                            self.drawing_shape.is_closed(),
+                            self.n_sample,
+                            self.compression,
+                        );
+                        let ctx = ui.ctx().clone();
+
+                        // Create the dialog on the UI thread (macOS needs this)
+                        let dialog = rfd::AsyncFileDialog::new()
+                            .set_file_name("export.fs")
+                            .save_file();
+
+                        spawn(async move {
+                            // None means the user cancelled
+                            if let Some(file) = dialog.await {
+                                let _ = file.write(&bytes).await.map_err(|e| e.to_string());
+                                ctx.request_repaint();
+                            }
+                        });
+                    }
                 });
             });
     }
@@ -695,7 +820,7 @@ impl SilineApp {
                     .map(|e| e.get_points())
                     .unwrap_or_default();
 
-                if let (Some(frect), Some(prect)) = (self.drawing_shape_rect, self.painting_rect) {
+                if let (Some(frect), Some(prect)) = (self.drawing_rect, self.painting_rect) {
                     let screen_tranform = emath::RectTransform::from_to(
                         Rect::from_min_size(Pos2::ZERO, prect.square_proportions()),
                         frect,
@@ -778,6 +903,51 @@ impl eframe::App for SilineApp {
     /// Called each time the UI needs repainting
     // For inspiration and more examples, go to https://emilk.github.io/egui
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // polling&logic
+        if let Ok(file) = self.rx.try_recv() {
+            self.file = Some(file);
+        }
+
+        if let Some((_, bytes)) = self.file.take()
+            && bytes.len() >= 56
+        /* min file size */
+        {
+            let mut r = Cursor::new(&bytes);
+
+            // read format
+            let mut magic = [0u8; 4];
+            let _ = r.read_exact(&mut magic);
+            match &magic {
+                b"SHAP" => {
+                    // .app file
+                    if let Ok(s) = Shape::from_file(&bytes) {
+                        self.drawing_shape = s;
+                    }
+                }
+                b"HARM" => {
+                    // in .fs (fourier series) file
+                    if let (Some(vrect), Some(prect)) = (self.drawing_rect, self.plotting_rect) {
+                        let to_screen = emath::RectTransform::from_to(vrect, prect);
+
+                        // .fs file
+                        if let Ok(rs) = ReconstructedShape::from_file(&bytes, to_screen) {
+                            self.cached_reconstructed_shape = egui::Shape::Path(PathShape::line(
+                                rs.reconstructed_points.clone(),
+                                Stroke::new(2.0, Color32::YELLOW),
+                            ));
+
+                            self.live_mode = false;
+                            self.drawing_shape.curves.clear();
+                            self.has_changed = false;
+                            self.fft_result = Some(Ok(rs));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // UI
         self.settings_view(ui);
         self.painting_view(ui);
 
