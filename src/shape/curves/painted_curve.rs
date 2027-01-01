@@ -1,6 +1,6 @@
 use std::{error::Error, f64::consts::PI};
 
-use egui::{Pos2, Rect, emath::RectTransform, vec2};
+use egui::{Pos2, Rect, emath::RectTransform, pos2, vec2};
 
 use crate::{
     NUM_POINTS, Point,
@@ -84,7 +84,7 @@ impl PaintedCurve {
     }
 
     pub fn from_parametric(
-        (x, y): &(String, String),
+        (x, y): (&str, &str),
         screen_rect: Rect,
     ) -> Result<Self, Box<dyn Error>> {
         let xexpr: meval::Expr = x.parse()?;
@@ -93,24 +93,40 @@ impl PaintedCurve {
         let fx = xexpr.bind("t")?;
         let fy = yexpr.bind("t")?;
 
-        let screen_transform = egui::emath::RectTransform::from_to(
-            Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)),
-            screen_rect,
-        );
+        let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
 
-        let points: Vec<Point> = (0..NUM_POINTS)
+        let raw_points: Vec<Point> = (0..NUM_POINTS)
             .map(|n| {
-                let theta = 2.0 * PI * ((n / NUM_POINTS) as f64);
-                Point::new(fx(theta), fy(theta))
+                let theta = 2.0 * PI * ((n as f64) / (NUM_POINTS as f64));
+                let (x, y) = (fx(theta), -fy(theta));
+
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+
+                Point::new(x, y)
             })
             .collect();
 
-        // check out of bound
-        // for p in points.iter() {
-        //     if !screen_transform.to().contains(to_pos2(*p)) {
-        //         return Err("Out of bound".into());
-        //     }
-        // }
+        let screen_transform = egui::emath::RectTransform::from_to(
+            Rect::from_min_size(
+                pos2(min_x as f32, min_y as f32),
+                vec2(max_x as f32, max_y as f32),
+            ),
+            screen_rect,
+        );
+        let offset = screen_transform.to().center() * (0.5); // recenter shape
+
+        let points = raw_points
+            .iter()
+            .map(|p| {
+                let Pos2 { x, y } =
+                    screen_transform.transform_pos(to_pos2(*p)) * (1.0 / 4.0) + offset.to_vec2();
+                Point::new(x as f64, y as f64)
+            })
+            .collect();
 
         Ok(Self { points })
     }

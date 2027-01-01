@@ -12,7 +12,9 @@ use crate::{
     N_SAMPLE, Point,
     shape::{
         Shape,
-        curves::{CurveKind, line::Line, painted_curve::PaintedCurve, spline::Spline},
+        curves::{
+            CurveKind, DEFAULT_CURVES, line::Line, painted_curve::PaintedCurve, spline::Spline,
+        },
         fft::ReconstructedShape,
     },
     spawn, to_pos2,
@@ -39,6 +41,7 @@ pub struct SilineApp {
     animation_tick: Option<f64>,
     animation_pause: bool,
     animation_speed: f64,
+    booting_app: bool,
 
     // the shape
     drawing_shape: Shape,
@@ -99,6 +102,7 @@ impl Default for SilineApp {
             animation_tick: None,
             animation_pause: false,
             animation_speed: 0.001,
+            booting_app: true,
 
             drawing_shape: default_shape,
             cached_reconstructed_shape: egui::Shape::Noop,
@@ -158,6 +162,15 @@ impl SilineApp {
 
     pub fn draw_shape(&mut self, ui: &mut Ui) -> egui::Response {
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
+        if self.booting_app
+            && let Ok(c) = PaintedCurve::from_parametric(DEFAULT_CURVES[0], response.rect)
+        {
+            self.drawing_shape.curves.clear();
+            self.drawing_shape.add_curve(Box::new(c));
+            self.drawing_shape.make_closed();
+            self.has_changed = true;
+            self.booting_app = false;
+        }
 
         let control_point_radius = 8.0;
         let to_screen = emath::RectTransform::from_to(
@@ -305,11 +318,17 @@ impl SilineApp {
         let mut circles: Vec<egui::Shape> = vec![];
         let mut lines: Vec<egui::Shape> = vec![];
 
+        let span = if self.drawing_shape.is_closed() {
+            1.0
+        } else {
+            0.5
+        };
+
         for (f, c) in harmonics {
             let r = c.norm();
             let current_value = {
                 let cv =
-                    *c * Complex::cis(2.0 * std::f64::consts::PI * (*f as f64) * (*tick / 2.0));
+                    *c * Complex::cis(2.0 * std::f64::consts::PI * (*f as f64) * (*tick) * span);
                 vec2(cv.re as f32, cv.im as f32)
             };
 
@@ -428,14 +447,30 @@ impl SilineApp {
                         });
                     });
 
-                    if ui.button("Add parametric").clicked()
-                        && let Some(drect) = self.drawing_rect
-                        && let Ok(c) = PaintedCurve::from_parametric(&self.parametric_curve, drect)
-                    {
-                        self.drawing_shape.curves.clear();
-                        self.drawing_shape.add_curve(Box::new(c));
-                        self.has_changed = true;
-                    }
+                    ui.vertical(|ui| {
+                        if ui.button("Add parametric").clicked()
+                            && let Some(drect) = self.drawing_rect
+                            && let Ok(c) = PaintedCurve::from_parametric(
+                                (&self.parametric_curve.0, &self.parametric_curve.1),
+                                drect,
+                            )
+                        {
+                            self.drawing_shape.curves.clear();
+                            self.drawing_shape.add_curve(Box::new(c));
+                            self.has_changed = true;
+                        }
+                        if ui.button("Random parametric").clicked()
+                            && let Some(drect) = self.drawing_rect
+                        {
+                            let curve = DEFAULT_CURVES[fastrand::usize(..DEFAULT_CURVES.len())];
+                            if let Ok(c) = PaintedCurve::from_parametric(curve, drect) {
+                                self.drawing_shape.curves.clear();
+                                self.drawing_shape.add_curve(Box::new(c));
+                                self.parametric_curve = (curve.0.to_string(), curve.1.to_string());
+                                self.has_changed = true;
+                            }
+                        }
+                    });
                 });
 
                 if ui.button("Close shape").clicked() {
