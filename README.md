@@ -2,6 +2,8 @@
 
 #### Fourier Series compression and visualisation of shapes
 
+https://github.com/user-attachments/assets/0561e7bc-fe61-4482-a2ee-1937c6aafe90
+
 ## Features
 
 1. Draw shapes: splines, lines, painted curves, parametric curves
