@@ -15,8 +15,8 @@
     <!-- config for our rust wasm binary. go to https://trunk-rs.github.io/trunk/guide/assets/#rust for more customization -->
     
 <script type="module">
-import init, * as bindings from '/siline.js';
-const wasm = await init({ module_or_path: '/siline_bg.wasm' });
+import init, * as bindings from '/siline/siline.js';
+const wasm = await init({ module_or_path: '/siline/siline_bg.wasm' });
 
 
 window.wasmBindings = bindings;
@@ -26,9 +26,9 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
 
 </script>
     <!-- this is the base url relative to which other urls will be constructed. trunk will insert this from the public-url option -->
-    <base href="/" />
+    <base href="/siline/" />
 
-    <link rel="icon" href="/favicon.ico" integrity="sha384-heEoXgHaNrkAuXGy+Pz8pBdXb8wLEG4jSIPOm7cJuzWLuBdo/cFZpPFimdHfsBON"/>
+    <link rel="icon" href="/siline/favicon.ico" integrity="sha384-heEoXgHaNrkAuXGy+Pz8pBdXb8wLEG4jSIPOm7cJuzWLuBdo/cFZpPFimdHfsBON"/>
 
     
     
@@ -135,7 +135,7 @@ dispatchEvent(new CustomEvent("TrunkApplicationStarted", {detail: {wasm}}));
         }
       }
     </style>
-  <link rel="modulepreload" href="/siline.js" crossorigin="anonymous" integrity="sha384-y+FVPBXdEbw2gwzNitz7QPMPkdxlhUPg7nCet9PUGLAfjYk/T5BX0JUS0ppKURk7"><link rel="preload" href="/siline_bg.wasm" crossorigin="anonymous" integrity="sha384-tM1mIULDJQOx5gfy9E9wVkTh3vwlDhuWWTEtWIzYFwWUzEJ/ALZ2FLxjWD9stA/W" as="fetch" type="application/wasm"></head>
+  <link rel="modulepreload" href="/siline/siline.js" crossorigin="anonymous" integrity="sha384-y+FVPBXdEbw2gwzNitz7QPMPkdxlhUPg7nCet9PUGLAfjYk/T5BX0JUS0ppKURk7"><link rel="preload" href="/siline/siline_bg.wasm" crossorigin="anonymous" integrity="sha384-tM1mIULDJQOx5gfy9E9wVkTh3vwlDhuWWTEtWIzYFwWUzEJ/ALZ2FLxjWD9stA/W" as="fetch" type="application/wasm"></head>
 
   <body>
     <!-- The WASM code will resize the canvas dynamically -->

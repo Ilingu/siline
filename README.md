@@ -4,6 +4,8 @@
 
 https://github.com/user-attachments/assets/0561e7bc-fe61-4482-a2ee-1937c6aafe90
 
+See the full demo here: https://ilingu.github.io/siline/
+
 ## Features
 
 1. Draw shapes: splines, lines, painted curves, parametric curves

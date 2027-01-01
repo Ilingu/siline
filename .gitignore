@@ -4,6 +4,9 @@
 # trunk output folder
 # dist
 
+# demo vid
+demo
+
 # Rust compile target directories:
 target
 target_ra
